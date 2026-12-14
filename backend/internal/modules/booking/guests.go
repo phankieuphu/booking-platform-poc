@@ -91,7 +91,7 @@ func (m *Module) createGuest(c *gin.Context) error {
 	err := m.DB.InTenant(c.Request.Context(), p.Scope(), func(ctx context.Context, tx pgx.Tx) error {
 		email := in.Email
 		id, err := upsertGuest(ctx, tx, p.TenantID, prop.ID, GuestInput{FirstName: in.FirstName, LastName: in.LastName, Email: &email,
-			Phone: in.Phone, Nationality: in.Nationality})
+			Phone: in.Phone, Nationality: in.Nationality}, matchVisible)
 		if err != nil {
 			return err
 		}

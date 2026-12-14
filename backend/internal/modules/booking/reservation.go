@@ -49,12 +49,26 @@ func normEmail(e *string) *string {
 	return &s
 }
 
-// upsertGuest reuses a guest with the same email and name in the tenant, otherwise creates one.
-func upsertGuest(ctx context.Context, tx pgx.Tx, tenantID, propertyID uuid.UUID, g GuestInput) (uuid.UUID, error) {
-	if g.Email != nil {
+// guestMatch controls whether upsertGuest may reuse an existing guest profile.
+type guestMatch int
+
+const (
+	// matchNone always creates a new profile. Public checkout uses it: the caller has not proven
+	// ownership of the email, so unverified contact details must never update or link an existing
+	// profile (which could expose that profile's private fields to another property).
+	matchNone guestMatch = iota
+	// matchVisible reuses a profile with the same email and name only when it is already visible to
+	// the acting property (created there or linked to one of its reservations).
+	matchVisible
+)
+
+// upsertGuest optionally reuses a visible guest with the same email and name, otherwise creates one.
+func upsertGuest(ctx context.Context, tx pgx.Tx, tenantID, propertyID uuid.UUID, g GuestInput, match guestMatch) (uuid.UUID, error) {
+	if match == matchVisible && g.Email != nil {
 		var id uuid.UUID
-		err := tx.QueryRow(ctx, `SELECT id FROM guests WHERE email_normalized = $1 AND lower(first_name) = lower($2) AND lower(last_name) = lower($3)
-			ORDER BY id LIMIT 1`, normEmail(g.Email), g.FirstName, g.LastName).Scan(&id)
+		err := tx.QueryRow(ctx, `SELECT g.id FROM guests g WHERE `+guestVisible+`
+			AND g.email_normalized = $2 AND lower(g.first_name) = lower($3) AND lower(g.last_name) = lower($4)
+			ORDER BY g.id LIMIT 1`, propertyID, normEmail(g.Email), strings.TrimSpace(g.FirstName), strings.TrimSpace(g.LastName)).Scan(&id)
 		if err == nil {
 			_, err = tx.Exec(ctx, `UPDATE guests SET phone = coalesce($2, phone), updated_at = now() WHERE id = $1`, id, g.Phone)
 			return id, err

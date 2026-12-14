@@ -137,6 +137,15 @@ func (m *Module) staffCreate(c *gin.Context) error {
 		if err != nil {
 			return err
 		}
+		for i, gid := range in.AdditionalGuestIDs {
+			var ok bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM guests g WHERE g.id = $2 AND `+guestVisible+`)`, prop.ID, gid).Scan(&ok); err != nil {
+				return err
+			}
+			if !ok {
+				return httpx.Invalid(httpx.Field(fmt.Sprintf("additionalGuestIds[%d]", i), "not_found", "guest not found"))
+			}
+		}
 		created, err := insertReservation(ctx, tx, newReservation{Prop: prop, TenantID: p.TenantID, Source: in.Source, Arrival: arrival,
 			Departure: departure, Adults: in.Adults, Children: in.Children, Lines: priced, Totals: totals, Discount: disc,
 			PrimaryGuest: primary, ExtraGuests: in.AdditionalGuestIDs, Notes: in.SpecialRequests, Actor: &p.IdentityID, Rooms: allocated})
@@ -169,7 +178,7 @@ func (m *Module) staffCreate(c *gin.Context) error {
 func (m *Module) resolveStaffGuest(ctx context.Context, tx pgx.Tx, tenantID, propertyID uuid.UUID, g staffGuestInput) (uuid.UUID, error) {
 	if g.GuestID != nil {
 		var id uuid.UUID
-		err := tx.QueryRow(ctx, `SELECT id FROM guests WHERE id = $1`, *g.GuestID).Scan(&id)
+		err := tx.QueryRow(ctx, `SELECT g.id FROM guests g WHERE g.id = $2 AND `+guestVisible, propertyID, *g.GuestID).Scan(&id)
 		if db.IsNoRows(err) {
 			return uuid.Nil, httpx.Invalid(httpx.Field("primaryGuest.guestId", "not_found", "guest not found"))
 		}
@@ -180,7 +189,7 @@ func (m *Module) resolveStaffGuest(ctx context.Context, tx pgx.Tx, tenantID, pro
 		e := g.Email
 		in.Email = &e
 	}
-	return upsertGuest(ctx, tx, tenantID, propertyID, in)
+	return upsertGuest(ctx, tx, tenantID, propertyID, in, matchVisible)
 }
 
 func discountReason(d *Discount) string {

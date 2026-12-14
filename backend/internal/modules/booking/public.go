@@ -534,7 +534,7 @@ func (m *Module) createBooking(c *gin.Context) error {
 			in.Payment.SimulatorToken = billing.TokenApprove
 		}
 		if !billing.ValidToken(in.Payment.SimulatorToken) {
-			return httpx.Invalid(httpx.Field("payment.simulatorToken", "oneof", "must be one of sim_approve sim_decline sim_async_approve sim_timeout"))
+			return httpx.Invalid(httpx.Field("payment.simulatorToken", "oneof", "must be one of sim_approve sim_decline sim_async_approve sim_async_decline sim_timeout"))
 		}
 	}
 	fp := idempotency.Fingerprint(prop.ID, in)
@@ -575,13 +575,13 @@ func (m *Module) createBooking(c *gin.Context) error {
 		}
 		email := in.PrimaryGuest.Email
 		primary, err := upsertGuest(ctx, tx, scope.TenantID, prop.ID, GuestInput{FirstName: in.PrimaryGuest.FirstName,
-			LastName: in.PrimaryGuest.LastName, Email: &email, Phone: in.PrimaryGuest.Phone})
+			LastName: in.PrimaryGuest.LastName, Email: &email, Phone: in.PrimaryGuest.Phone}, matchNone)
 		if err != nil {
 			return err
 		}
 		var extra []uuid.UUID
 		for _, g := range in.AdditionalGuests {
-			id, err := upsertGuest(ctx, tx, scope.TenantID, prop.ID, GuestInput{FirstName: g.FirstName, LastName: g.LastName})
+			id, err := upsertGuest(ctx, tx, scope.TenantID, prop.ID, GuestInput{FirstName: g.FirstName, LastName: g.LastName}, matchNone)
 			if err != nil {
 				return err
 			}
