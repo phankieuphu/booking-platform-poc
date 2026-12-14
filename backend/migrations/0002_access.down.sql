@@ -1,3 +1,4 @@
+DROP FUNCTION IF EXISTS app_identity_membership_count(uuid);
 DROP POLICY IF EXISTS tenant_self_read ON tenants;
 DROP TABLE IF EXISTS audit_events;
 DROP TABLE IF EXISTS sessions;

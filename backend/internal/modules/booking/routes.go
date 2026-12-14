@@ -24,7 +24,6 @@ func (m *Module) Routes(public, prop *gin.RouterGroup) {
 	prop.POST("/reservations", write, h(m.staffCreate))
 	prop.GET("/reservations/:reservationId", read, h(m.getReservation))
 	prop.PATCH("/reservations/:reservationId", write, h(m.patchReservation))
-	prop.POST("/reservations/:reservationId/change-dates", write, h(m.changeDates))
 	prop.POST("/reservations/:reservationId/cancel", write, h(m.cancel))
 	prop.POST("/reservations/:reservationId/check-in", stays, h(m.checkIn))
 	prop.POST("/reservations/:reservationId/transfer", stays, h(m.transfer))
@@ -35,5 +34,4 @@ func (m *Module) Routes(public, prop *gin.RouterGroup) {
 	prop.POST("/guests", auth.Require(auth.PermGuestsWrite), h(m.createGuest))
 	prop.GET("/guests/:guestId", auth.Require(auth.PermGuestsRead), h(m.getGuest))
 	prop.PATCH("/guests/:guestId", auth.Require(auth.PermGuestsWrite), h(m.patchGuest))
-	prop.PUT("/guests/:guestId/preferences", auth.Require(auth.PermGuestsWrite), h(m.putPreferences))
 }

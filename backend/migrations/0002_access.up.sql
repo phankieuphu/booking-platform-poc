@@ -172,3 +172,12 @@ GRANT SELECT, INSERT ON audit_events TO hotel_app, hotel_platform;
 GRANT SELECT ON tenants, memberships, identities, permissions TO hotel_platform;
 -- Platform staff counts read memberships only; roles stay private to the tenant.
 GRANT SELECT, UPDATE ON sessions TO hotel_platform;
+
+-- Number of tenants an identity belongs to. Lets a tenant decide whether editing a shared
+-- identity's profile would affect another tenant, without exposing that tenant.
+CREATE FUNCTION app_identity_membership_count(p_identity uuid) RETURNS integer
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT count(*)::int FROM memberships WHERE identity_id = p_identity
+$$;
+REVOKE ALL ON FUNCTION app_identity_membership_count(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app_identity_membership_count(uuid) TO hotel_app;

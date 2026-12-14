@@ -219,6 +219,28 @@ func (a *Authenticator) Platform() gin.HandlerFunc {
 	}
 }
 
+// Any authenticates either a staff or a platform session (used by /me and sign-out).
+func (a *Authenticator) Any() gin.HandlerFunc {
+	staff, platform := a.Staff(), a.Platform()
+	return func(c *gin.Context) {
+		token, _ := SessionToken(c)
+		if token == "" {
+			httpx.Fail(c, httpx.Unauthenticated())
+			return
+		}
+		s, err := a.loadSession(c.Request.Context(), token)
+		if err != nil {
+			httpx.Fail(c, err)
+			return
+		}
+		if s != nil && s.Kind == KindPlatform {
+			platform(c)
+			return
+		}
+		staff(c)
+	}
+}
+
 // Require rejects callers without a permission with 403. It must run after Staff().
 func Require(perm string) gin.HandlerFunc {
 	return func(c *gin.Context) {

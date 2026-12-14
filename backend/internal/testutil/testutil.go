@@ -47,7 +47,9 @@ func env(k, def string) string {
 }
 
 // AdminURL is the URL used to create and drop test databases.
-func AdminURL() string { return env("TEST_DATABASE_ADMIN_URL", "postgres:///postgres?host=/tmp&sslmode=disable") }
+func AdminURL() string {
+	return env("TEST_DATABASE_ADMIN_URL", "postgres:///postgres?host=/tmp&sslmode=disable")
+}
 
 // RoleURL returns a URL for dbName connecting as role.
 func RoleURL(t testing.TB, role, dbName string) string {
@@ -292,7 +294,7 @@ func (e *Env) Register(slug string) *Business {
 	e.T.Helper()
 	email := "owner@" + slug + ".test"
 	r := e.Anon().Do("POST", "/businesses", map[string]any{"businessName": strings.ToUpper(slug[:1]) + slug[1:] + " Hotels",
-		"businessSlug": slug, "owner": map[string]any{"fullName": "Owner " + slug, "email": email, "password": "correct-horse-battery"}}).Must(e.T, 201)
+		"businessSlug": slug, "ownerFullName": "Owner " + slug, "ownerEmail": email, "ownerPassword": "correct-horse-battery"}).Must(e.T, 201)
 	return &Business{TenantID: r.Str("tenantId"), Owner: e.Login(email, "correct-horse-battery"), Email: email}
 }
 
@@ -333,9 +335,9 @@ func (b *Business) CreateHotel(t testing.TB, spec HotelSpec) *Hotel {
 	if spec.Currency == "" {
 		spec.Currency = "USD"
 	}
-	p := b.Owner.Do("POST", "/properties", map[string]any{"name": "Hotel " + spec.Slug, "slug": spec.Slug, "timezone": spec.Timezone,
+	p := b.Owner.Do("POST", "/properties", map[string]any{"name": "Hotel " + spec.Slug, "slug": spec.Slug, "timeZone": spec.Timezone,
 		"currency": spec.Currency, "taxRateBps": spec.TaxBps}).Must(t, 201)
-	h := &Hotel{ID: p.Str("id"), Slug: spec.Slug, Types: map[string]string{}, Rooms: map[string]string{}, ByType: map[string][]string{}, Currency: spec.Currency}
+	h := &Hotel{ID: p.Str("propertyId"), Slug: spec.Slug, Types: map[string]string{}, Rooms: map[string]string{}, ByType: map[string][]string{}, Currency: spec.Currency}
 	base := "/properties/" + h.ID
 	for _, ts := range spec.Types {
 		adults := ts.Adults
@@ -343,15 +345,15 @@ func (b *Business) CreateHotel(t testing.TB, spec HotelSpec) *Hotel {
 			adults = 2
 		}
 		rt := b.Owner.Do("POST", base+"/room-types", map[string]any{"code": ts.Code, "name": ts.Code + " room", "maxAdults": adults,
-			"maxChildren": ts.Children, "maxOccupancy": adults + ts.Children, "baseRateMinor": ts.Rate}).Must(t, 201)
-		h.Types[ts.Code] = rt.Str("id")
+			"maxChildren": ts.Children, "maxOccupancy": adults + ts.Children, "baseRateMinor": ts.Rate, "currency": spec.Currency}).Must(t, 201)
+		h.Types[ts.Code] = rt.Str("roomTypeId")
 		for _, n := range ts.Rooms {
-			r := b.Owner.Do("POST", base+"/rooms", map[string]any{"number": n, "roomTypeId": rt.Str("id")}).Must(t, 201)
-			h.Rooms[n] = r.Str("id")
+			r := b.Owner.Do("POST", base+"/rooms", map[string]any{"roomNumber": n, "roomTypeId": rt.Str("roomTypeId")}).Must(t, 201)
+			h.Rooms[n] = r.Str("roomId")
 			h.ByType[ts.Code] = append(h.ByType[ts.Code], n)
 		}
 	}
-	b.Owner.Do("PATCH", base, map[string]any{"status": "published"}).Must(t, 200)
+	b.Owner.Do("PATCH", base, map[string]any{"published": true}).Must(t, 200)
 	return h
 }
 

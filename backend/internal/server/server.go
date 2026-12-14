@@ -38,14 +38,17 @@ func New(d app.Deps, payments *billing.Payments) *gin.Engine {
 	v1.GET("/openapi.yaml", serveSpec)
 	v1.GET("/docs", swaggerUI)
 
+	anySession := v1.Group("", d.Auth.Any())
 	staff := v1.Group("", d.Auth.Staff())
 	platform := v1.Group("/platform", d.Auth.Platform())
 	prop := staff.Group("/properties/:propertyId", d.Auth.PropertyScope())
 
-	(&access.Module{Deps: d}).Routes(v1, staff, platform)
+	(&access.Module{Deps: d}).Routes(v1, anySession, staff, platform)
 	(&property.Module{Deps: d}).Routes(staff, prop)
 	(&booking.Module{Deps: d, Payments: payments}).Routes(v1, prop)
-	(&billing.Module{Deps: d, Payments: payments}).Routes(prop)
+	billingModule := &billing.Module{Deps: d, Payments: payments}
+	billingModule.Routes(prop)
+	billingModule.PublicRoutes(v1)
 	(&materials.Module{Deps: d}).Routes(staff, prop)
 	(&reporting.Module{Deps: d}).Routes(prop)
 	return r

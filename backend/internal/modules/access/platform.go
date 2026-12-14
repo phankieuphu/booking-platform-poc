@@ -2,8 +2,8 @@ package access
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,48 +13,12 @@ import (
 
 	"github.com/rontech/booking-platform-poc/backend/internal/auth"
 	"github.com/rontech/booking-platform-poc/backend/internal/platform/audit"
+	"github.com/rontech/booking-platform-poc/backend/internal/platform/db"
 	"github.com/rontech/booking-platform-poc/backend/internal/platform/httpx"
 )
 
 // Platform administration runs on the hotel_platform database role, which has read-only RLS
 // policies for the tenant directory and nothing else. Every platform request is audited.
-
-type platformLoginInput struct {
-	Email            string `json:"email" binding:"required,email,max=320"`
-	Password         string `json:"password" binding:"required,max=200"`
-	IssueBearerToken bool   `json:"issueBearerToken"`
-}
-
-func (m *Module) createPlatformSession(c *gin.Context) error {
-	var in platformLoginInput
-	if err := httpx.BindJSON(c, &in); err != nil {
-		return err
-	}
-	if err := m.loginLimited(c, in.Email); err != nil {
-		return err
-	}
-	ident, err := m.checkCredentials(c.Request.Context(), in.Email, in.Password)
-	if err != nil {
-		return err
-	}
-	if !ident.Platform {
-		return httpx.NewError(http.StatusUnauthorized, "INVALID_CREDENTIALS", "email or password is incorrect")
-	}
-	token, csrf, expires, err := m.insertSession(c.Request.Context(), ident.ID, nil, auth.KindPlatform)
-	if err != nil {
-		return err
-	}
-	if err := m.platformAudit(c, ident.ID, "platform.session.created", "identity", ident.ID.String(), nil); err != nil {
-		return err
-	}
-	m.Auth.SetSessionCookies(c, token, csrf, m.Cfg.SessionTTL)
-	resp := SessionResponse{ExpiresAt: expires, CSRFToken: csrf}
-	if in.IssueBearerToken {
-		resp.Token = &token
-	}
-	c.JSON(http.StatusCreated, resp)
-	return nil
-}
 
 func (m *Module) platformAudit(c *gin.Context, actor uuid.UUID, action, targetType, targetID string, meta map[string]any) error {
 	return m.DB.InPlatform(c.Request.Context(), func(ctx context.Context, tx pgx.Tx) error {
@@ -63,31 +27,25 @@ func (m *Module) platformAudit(c *gin.Context, actor uuid.UUID, action, targetTy
 	})
 }
 
-func (m *Module) platformMe(c *gin.Context) error {
-	p := auth.FromContext(c)
-	c.JSON(http.StatusOK, gin.H{"identity": IdentityView{ID: p.IdentityID, Email: p.Email, FullName: p.FullName},
-		"isPlatformAdmin": true, "csrfToken": p.CSRFToken})
-	return nil
-}
-
-// PlatformTenant is a tenant directory row.
+// PlatformTenant is PlatformTenantSummary (slug is an extra).
 type PlatformTenant struct {
-	ID            uuid.UUID `json:"id"`
-	Name          string    `json:"name"`
-	Slug          string    `json:"slug"`
-	Status        string    `json:"status"`
-	PropertyCount int       `json:"propertyCount"`
-	StaffCount    int       `json:"staffCount"`
-	CreatedAt     time.Time `json:"createdAt"`
+	TenantID         uuid.UUID `json:"tenantId"`
+	Name             string    `json:"name"`
+	LegalName        string    `json:"legalName"`
+	Slug             string    `json:"slug"`
+	Status           string    `json:"status"`
+	PropertyCount    int       `json:"propertyCount"`
+	ActiveStaffCount int       `json:"activeStaffCount"`
+	CreatedAt        time.Time `json:"createdAt"`
 }
 
 type nameCursor struct {
-	Name string    `json:"name"`
+	Name string    `json:"n"`
 	ID   uuid.UUID `json:"id"`
 }
 
 const platformTenantSelect = `
-	SELECT t.id, t.name, t.slug, t.status,
+	SELECT t.id, t.name, t.legal_name, t.slug, t.status,
 	       (SELECT count(*) FROM properties p WHERE p.tenant_id = t.id)::int,
 	       (SELECT count(*) FROM memberships ms WHERE ms.tenant_id = t.id AND ms.status = 'active')::int,
 	       t.created_at
@@ -103,19 +61,31 @@ func (m *Module) platformTenants(c *gin.Context) error {
 	if err != nil {
 		return err
 	}
-	var cur nameCursor
+	sort, err := httpx.QueryEnum(c, "sort", "name", "-createdAt")
+	if err != nil {
+		return err
+	}
+	var cur struct {
+		Name string    `json:"n"`
+		At   time.Time `json:"at"`
+		ID   uuid.UUID `json:"id"`
+	}
 	has, err := page.Decode(&cur)
 	if err != nil {
 		return err
+	}
+	order, after := `t.name, t.id`, `(t.name, t.id) > ($4, $6)`
+	if sort == "-createdAt" {
+		order, after = `t.created_at DESC, t.id DESC`, `(t.created_at, t.id) < ($5, $6)`
 	}
 	q := strings.TrimSpace(c.Query("q"))
 	var out httpx.List[PlatformTenant]
 	err = m.DB.InPlatform(c.Request.Context(), func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, platformTenantSelect+`
-			WHERE ($1 = '' OR t.name ILIKE '%' || $1 || '%' OR t.slug ILIKE '%' || $1 || '%')
+			WHERE ($1 = '' OR t.name ILIKE '%' || $1 || '%' OR t.slug ILIKE '%' || $1 || '%' OR t.legal_name ILIKE '%' || $1 || '%')
 			  AND ($2 = '' OR t.status = $2)
-			  AND ($3::boolean = false OR (t.name, t.id) > ($4, $5))
-			ORDER BY t.name, t.id LIMIT $6`, q, status, has, cur.Name, cur.ID, page.Limit+1)
+			  AND ($3::boolean = false OR `+after+`)
+			ORDER BY `+order+` LIMIT $7`, q, status, has, cur.Name, cur.At, cur.ID, page.Limit+1)
 		if err != nil {
 			return err
 		}
@@ -123,7 +93,9 @@ func (m *Module) platformTenants(c *gin.Context) error {
 		if err != nil {
 			return err
 		}
-		out = httpx.Paginate(items, page.Limit, func(t PlatformTenant) any { return nameCursor{t.Name, t.ID} })
+		out = httpx.Paginate(items, page.Limit, func(t PlatformTenant) any {
+			return map[string]any{"n": t.Name, "at": t.CreatedAt, "id": t.TenantID}
+		})
 		return audit.Record(ctx, tx, audit.Event{ActorID: &p.IdentityID, Action: "platform.tenants.listed", TargetType: "tenant",
 			RequestID: httpx.RequestID(c), Metadata: map[string]any{"q": q, "status": status}})
 	})
@@ -134,24 +106,34 @@ func (m *Module) platformTenants(c *gin.Context) error {
 	return nil
 }
 
-// PlatformProperty is a property directory row.
+// PlatformProperty is PlatformPropertySummary (status is an extra).
 type PlatformProperty struct {
-	ID         uuid.UUID `json:"id"`
+	PropertyID uuid.UUID `json:"propertyId"`
 	TenantID   uuid.UUID `json:"tenantId"`
 	TenantName string    `json:"tenantName"`
 	Name       string    `json:"name"`
 	Slug       string    `json:"slug"`
-	Status     string    `json:"status"`
-	Timezone   string    `json:"timezone"`
 	Currency   string    `json:"currency"`
+	TimeZone   string    `json:"timeZone"`
 	RoomCount  int       `json:"roomCount"`
+	Published  bool      `json:"published"`
+	Status     string    `json:"status"`
 	CreatedAt  time.Time `json:"createdAt"`
 }
 
 const platformPropertySelect = `
-	SELECT p.id, p.tenant_id, t.name, p.name, p.slug, p.status, p.timezone, p.currency,
-	       (SELECT count(*) FROM rooms r WHERE r.property_id = p.id AND r.is_active)::int, p.created_at
+	SELECT p.id, p.tenant_id, t.name, p.name, p.slug, p.currency, p.timezone,
+	       (SELECT count(*) FROM rooms r WHERE r.property_id = p.id AND r.is_active)::int,
+	       p.status = 'published', p.status, p.created_at
 	FROM properties p JOIN tenants t ON t.id = p.tenant_id`
+
+// PlatformTenantDetail adds settings and properties to the summary.
+type PlatformTenantDetail struct {
+	PlatformTenant
+	SupportEmail         *string            `json:"supportEmail"`
+	BrandingPrimaryColor *string            `json:"brandingPrimaryColor"`
+	Properties           []PlatformProperty `json:"properties"`
+}
 
 func (m *Module) platformTenantDetail(c *gin.Context) error {
 	p := auth.FromContext(c)
@@ -159,22 +141,32 @@ func (m *Module) platformTenantDetail(c *gin.Context) error {
 	if err != nil {
 		return err
 	}
-	var t PlatformTenant
-	var props []PlatformProperty
+	var out PlatformTenantDetail
 	err = m.DB.InPlatform(c.Request.Context(), func(ctx context.Context, tx pgx.Tx) error {
-		row := tx.QueryRow(ctx, platformTenantSelect+` WHERE t.id = $1`, id)
-		if err := row.Scan(&t.ID, &t.Name, &t.Slug, &t.Status, &t.PropertyCount, &t.StaffCount, &t.CreatedAt); err != nil {
-			if err == pgx.ErrNoRows {
-				return httpx.NotFound("tenant")
-			}
-			return err
-		}
-		rows, err := tx.Query(ctx, platformPropertySelect+` WHERE p.tenant_id = $1 ORDER BY p.name, p.id`, id)
+		rows, err := tx.Query(ctx, platformTenantSelect+` WHERE t.id = $1`, id)
 		if err != nil {
 			return err
 		}
-		if props, err = pgx.CollectRows(rows, pgx.RowToStructByPos[PlatformProperty]); err != nil {
+		out.PlatformTenant, err = pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[PlatformTenant])
+		if db.IsNoRows(err) {
+			return httpx.NotFound("tenant")
+		}
+		if err != nil {
 			return err
+		}
+		if err := tx.QueryRow(ctx, `SELECT settings->>'supportEmail', branding->>'brandPrimaryColor' FROM tenants WHERE id = $1`, id).
+			Scan(&out.SupportEmail, &out.BrandingPrimaryColor); err != nil {
+			return err
+		}
+		rows, err = tx.Query(ctx, platformPropertySelect+` WHERE p.tenant_id = $1 ORDER BY p.name, p.id`, id)
+		if err != nil {
+			return err
+		}
+		if out.Properties, err = pgx.CollectRows(rows, pgx.RowToStructByPos[PlatformProperty]); err != nil {
+			return err
+		}
+		if out.Properties == nil {
+			out.Properties = []PlatformProperty{}
 		}
 		return audit.Record(ctx, tx, audit.Event{ActorID: &p.IdentityID, Action: "platform.tenant.viewed", TargetType: "tenant",
 			TargetID: id.String(), RequestID: httpx.RequestID(c)})
@@ -182,7 +174,7 @@ func (m *Module) platformTenantDetail(c *gin.Context) error {
 	if err != nil {
 		return err
 	}
-	c.JSON(http.StatusOK, gin.H{"tenant": t, "properties": props})
+	c.JSON(http.StatusOK, out)
 	return nil
 }
 
@@ -193,6 +185,10 @@ func (m *Module) platformProperties(c *gin.Context) error {
 		return err
 	}
 	tenantID, err := httpx.QueryUUID(c, "tenantId")
+	if err != nil {
+		return err
+	}
+	published, err := httpx.QueryEnum(c, "published", "true", "false")
 	if err != nil {
 		return err
 	}
@@ -207,8 +203,9 @@ func (m *Module) platformProperties(c *gin.Context) error {
 		rows, err := tx.Query(ctx, platformPropertySelect+`
 			WHERE ($1::uuid IS NULL OR p.tenant_id = $1)
 			  AND ($2 = '' OR p.name ILIKE '%' || $2 || '%' OR p.slug ILIKE '%' || $2 || '%')
-			  AND ($3::boolean = false OR (p.name, p.id) > ($4, $5))
-			ORDER BY p.name, p.id LIMIT $6`, tenantID, q, has, cur.Name, cur.ID, page.Limit+1)
+			  AND ($3 = '' OR (p.status = 'published') = ($3 = 'true'))
+			  AND ($4::boolean = false OR (p.name, p.id) > ($5, $6))
+			ORDER BY p.name, p.id LIMIT $7`, tenantID, q, published, has, cur.Name, cur.ID, page.Limit+1)
 		if err != nil {
 			return err
 		}
@@ -216,7 +213,7 @@ func (m *Module) platformProperties(c *gin.Context) error {
 		if err != nil {
 			return err
 		}
-		out = httpx.Paginate(items, page.Limit, func(x PlatformProperty) any { return nameCursor{x.Name, x.ID} })
+		out = httpx.Paginate(items, page.Limit, func(x PlatformProperty) any { return nameCursor{x.Name, x.PropertyID} })
 		return audit.Record(ctx, tx, audit.Event{ActorID: &p.IdentityID, Action: "platform.properties.listed", TargetType: "property",
 			RequestID: httpx.RequestID(c), Metadata: map[string]any{"tenantId": tenantID, "q": q}})
 	})
@@ -249,50 +246,43 @@ func (m *Module) platformAuditEvents(c *gin.Context) error {
 	return nil
 }
 
-// Platform settings are a fixed, validated set of keys.
-type platformSettingsInput struct {
-	RegistrationOpen   *bool   `json:"registrationOpen"`
-	MaintenanceMessage *string `json:"maintenanceMessage" binding:"omitempty,max=500"`
-	SupportEmail       *string `json:"supportEmail" binding:"omitempty,email"`
-	DefaultHoldMinutes *int    `json:"defaultHoldMinutes" binding:"omitempty,min=1,max=60"`
+// PlatformSettings is the platform-wide configuration.
+type PlatformSettings struct {
+	DefaultHoldMinutes          int        `json:"defaultHoldMinutes"`
+	LookupRateLimitPerMinute    int        `json:"lookupRateLimitPerMinute"`
+	AllowNewTenantRegistrations bool       `json:"allowNewTenantRegistrations"`
+	MaintenanceBanner           *string    `json:"maintenanceBanner"`
+	UpdatedAt                   *time.Time `json:"updatedAt"`
 }
 
-var settingKeys = map[string]string{
-	"registrationOpen":   "registration_open",
-	"maintenanceMessage": "maintenance_message",
-	"supportEmail":       "support_email",
-	"defaultHoldMinutes": "default_hold_minutes",
+// ReadPlatformSettings reads settings with defaults. It works on either runtime role.
+func ReadPlatformSettings(ctx context.Context, tx pgx.Tx, lookupDefault int) (PlatformSettings, error) {
+	s := PlatformSettings{DefaultHoldMinutes: 10, LookupRateLimitPerMinute: lookupDefault, AllowNewTenantRegistrations: true}
+	err := tx.QueryRow(ctx, `
+		SELECT coalesce((SELECT (value #>> '{}')::int FROM platform_settings WHERE key = 'default_hold_minutes'), $1),
+		       coalesce((SELECT (value #>> '{}')::int FROM platform_settings WHERE key = 'lookup_rate_limit_per_minute'), $2),
+		       coalesce((SELECT (value #>> '{}')::boolean FROM platform_settings WHERE key = 'allow_new_tenant_registrations'), true),
+		       (SELECT value #>> '{}' FROM platform_settings WHERE key = 'maintenance_banner'),
+		       (SELECT max(updated_at) FROM platform_settings)`, s.DefaultHoldMinutes, s.LookupRateLimitPerMinute).
+		Scan(&s.DefaultHoldMinutes, &s.LookupRateLimitPerMinute, &s.AllowNewTenantRegistrations, &s.MaintenanceBanner, &s.UpdatedAt)
+	return s, err
 }
 
-func (m *Module) readPlatformSettings(ctx context.Context, tx pgx.Tx) (map[string]any, error) {
-	out := map[string]any{"registrationOpen": true, "maintenanceMessage": "", "supportEmail": "", "defaultHoldMinutes": 10}
-	rows, err := tx.Query(ctx, `SELECT key, value FROM platform_settings`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	rev := map[string]string{}
-	for k, v := range settingKeys {
-		rev[v] = k
-	}
-	for rows.Next() {
-		var key string
-		var val any
-		if err := rows.Scan(&key, &val); err != nil {
-			return nil, err
-		}
-		if k, ok := rev[key]; ok {
-			out[k] = val
-		}
-	}
-	return out, rows.Err()
+func (m *Module) platformSettings(ctx context.Context) (PlatformSettings, error) {
+	var s PlatformSettings
+	err := m.DB.Unscoped(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		s, err = ReadPlatformSettings(ctx, tx, m.Cfg.LookupRateLimit)
+		return err
+	})
+	return s, err
 }
 
 func (m *Module) getPlatformSettings(c *gin.Context) error {
-	var out map[string]any
+	var out PlatformSettings
 	err := m.DB.InPlatform(c.Request.Context(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		out, err = m.readPlatformSettings(ctx, tx)
+		out, err = ReadPlatformSettings(ctx, tx, m.Cfg.LookupRateLimit)
 		return err
 	})
 	if err != nil {
@@ -300,6 +290,14 @@ func (m *Module) getPlatformSettings(c *gin.Context) error {
 	}
 	c.JSON(http.StatusOK, out)
 	return nil
+}
+
+type platformSettingsInput struct {
+	DefaultHoldMinutes          *int    `json:"defaultHoldMinutes" binding:"omitempty,min=1,max=60"`
+	LookupRateLimitPerMinute    *int    `json:"lookupRateLimitPerMinute" binding:"omitempty,min=1,max=1000"`
+	AllowNewTenantRegistrations *bool   `json:"allowNewTenantRegistrations"`
+	MaintenanceBanner           *string `json:"maintenanceBanner" binding:"omitempty,max=500"`
+	UpdatedAt                   *string `json:"updatedAt"` // read-only; ignored
 }
 
 func (m *Module) patchPlatformSettings(c *gin.Context) error {
@@ -308,18 +306,25 @@ func (m *Module) patchPlatformSettings(c *gin.Context) error {
 		return err
 	}
 	p := auth.FromContext(c)
-	raw, _ := json.Marshal(in)
-	var changes map[string]any
-	_ = json.Unmarshal(raw, &changes)
-	var out map[string]any
+	changes := map[string]any{}
+	if in.DefaultHoldMinutes != nil {
+		changes["default_hold_minutes"] = *in.DefaultHoldMinutes
+	}
+	if in.LookupRateLimitPerMinute != nil {
+		changes["lookup_rate_limit_per_minute"] = *in.LookupRateLimitPerMinute
+	}
+	if in.AllowNewTenantRegistrations != nil {
+		changes["allow_new_tenant_registrations"] = *in.AllowNewTenantRegistrations
+	}
+	if in.MaintenanceBanner != nil {
+		changes["maintenance_banner"] = *in.MaintenanceBanner
+	}
+	var out PlatformSettings
 	err := m.DB.InPlatform(c.Request.Context(), func(ctx context.Context, tx pgx.Tx) error {
 		for k, v := range changes {
-			if v == nil {
-				continue
-			}
-			if _, err := tx.Exec(ctx, `INSERT INTO platform_settings (key, value, updated_at, updated_by) VALUES ($1, $2, now(), $3)
+			if _, err := tx.Exec(ctx, `INSERT INTO platform_settings (key, value, updated_at, updated_by) VALUES ($1, to_jsonb($2::text)::jsonb, now(), $3)
 				ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = now(), updated_by = excluded.updated_by`,
-				settingKeys[k], v, p.IdentityID); err != nil {
+				k, jsonScalar(v), p.IdentityID); err != nil {
 				return err
 			}
 		}
@@ -328,7 +333,7 @@ func (m *Module) patchPlatformSettings(c *gin.Context) error {
 			return err
 		}
 		var err error
-		out, err = m.readPlatformSettings(ctx, tx)
+		out, err = ReadPlatformSettings(ctx, tx, m.Cfg.LookupRateLimit)
 		return err
 	})
 	if err != nil {
@@ -336,4 +341,20 @@ func (m *Module) patchPlatformSettings(c *gin.Context) error {
 	}
 	c.JSON(http.StatusOK, out)
 	return nil
+}
+
+// jsonScalar renders a setting as text; settings are read back with value #>> '{}' and cast.
+func jsonScalar(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case bool:
+		if x {
+			return "true"
+		}
+		return "false"
+	case int:
+		return strconv.Itoa(x)
+	}
+	return ""
 }

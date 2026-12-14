@@ -25,18 +25,18 @@ func TestPublicBookingHappyPath(t *testing.T) {
 		t.Fatalf("expected 2 room types, got %d", n)
 	}
 	av := anon.Do("GET", "/public/properties/"+h.Slug+"/availability?arrival=2026-03-10&departure=2026-03-12&adults=2", nil).Must(t, 200)
-	if av.Num("roomTypes.1.available") != 2 { // ordered by code: DLX, STD
+	if av.Num("roomTypes.1.availableCount") != 2 { // ordered by code: DLX, STD
 		t.Fatalf("unexpected availability: %s", av.Raw)
 	}
 	hold := anon.Do("POST", "/public/properties/"+h.Slug+"/holds", map[string]any{"arrival": "2026-03-10", "departure": "2026-03-12",
-		"adults": 3, "children": 0, "rooms": []any{map[string]any{"roomTypeId": h.Types["STD"], "quantity": 2}}}).Must(t, 201)
-	if hold.Num("quote.grandTotal.amountMinor") != 40000 {
+		"adults": 3, "children": 0, "roomLines": []any{map[string]any{"roomTypeId": h.Types["STD"], "quantity": 2}}}).Must(t, 201)
+	if hold.Num("grandTotal.amountMinor") != 40000 || hold.Num("lines.0.quantity") != 2 {
 		t.Fatalf("unexpected quote: %s", hold.Raw)
 	}
-	body := map[string]any{"holdToken": hold.Str("holdToken"), "guest": map[string]any{"firstName": "Ada", "lastName": "Lovelace", "email": "ada@example.com"},
-		"payment": map[string]any{"simulatorToken": "tok_sim_approve"}}
+	body := map[string]any{"holdToken": hold.Str("holdToken"), "primaryGuest": map[string]any{"firstName": "Ada", "lastName": "Lovelace", "email": "ada@example.com"},
+		"payment": map[string]any{"method": "simulated_card", "simulatorToken": "sim_approve"}}
 	bk := anon.Do("POST", "/public/properties/"+h.Slug+"/bookings", body, "Idempotency-Key", "booking-key-0001").Must(t, 201)
-	if bk.Str("reservationStatus") != "confirmed" || bk.Str("paymentStatus") != "paid" || bk.Str("payment.status") != "succeeded" {
+	if bk.Str("reservationState") != "confirmed" || bk.Str("paymentState") != "paid" || bk.Str("operationId") == "" {
 		t.Fatalf("unexpected booking: %s", bk.Raw)
 	}
 	// Replay returns the same booking without creating another one.
@@ -56,7 +56,7 @@ func TestPublicBookingHappyPath(t *testing.T) {
 	}
 	anon.Do("POST", "/public/reservation-lookup", map[string]any{"bookingReference": bk.Str("bookingReference"), "email": "eve@example.com"}).Must(t, 404)
 	av = anon.Do("GET", "/public/properties/"+h.Slug+"/availability?arrival=2026-03-11&departure=2026-03-13&adults=1", nil).Must(t, 200)
-	if av.Num("roomTypes.1.available") != 0 {
+	if av.Num("roomTypes.1.availableCount") != 0 {
 		t.Fatalf("rooms should be sold: %s", av.Raw)
 	}
 }

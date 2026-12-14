@@ -107,8 +107,8 @@ func insertReservation(ctx context.Context, tx pgx.Tx, r newReservation) (*creat
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO reservations (tenant_id, property_id, id, booking_reference, source, status, arrival, departure, adults, children,
 		  primary_guest_id, currency, room_total_minor, discount_total_minor, fee_total_minor, tax_total_minor, grand_total_minor,
-		  discount, notes, hold_id, created_by)
-		VALUES ($1, $2, $3, $4, $5, 'confirmed', $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
+		  original_total_minor, discount, notes, hold_id, created_by)
+		VALUES ($1, $2, $3, $4, $5, 'confirmed', $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $16, $17, $18, $19, $20)`,
 		r.TenantID, r.Prop.ID, out.ID, out.Reference, r.Source, r.Arrival, r.Departure, r.Adults, r.Children, r.PrimaryGuest,
 		r.Prop.Currency, r.Totals.Room, r.Totals.Discount, r.Totals.Fee, r.Totals.Tax, r.Totals.Grand, discount, r.Notes, r.HoldID, r.Actor); err != nil {
 		return nil, err
@@ -196,24 +196,42 @@ func recomputeTotals(ctx context.Context, tx pgx.Tx, resID uuid.UUID) error {
 
 // ---- Views ----
 
-// GuestSummary is a guest reference in reservation views.
+// GuestSummary is the guest representation shared by guest and reservation endpoints.
 type GuestSummary struct {
-	ID        uuid.UUID `json:"id"`
-	FirstName string    `json:"firstName"`
-	LastName  string    `json:"lastName"`
-	Email     *string   `json:"email"`
-	Phone     *string   `json:"phone"`
-	IsPrimary bool      `json:"isPrimary"`
+	GuestID        uuid.UUID  `json:"guestId"`
+	PropertyID     *uuid.UUID `json:"propertyId"`
+	FirstName      string     `json:"firstName"`
+	LastName       string     `json:"lastName"`
+	Email          *string    `json:"email"`
+	Phone          *string    `json:"phone"`
+	Preferences    *string    `json:"preferences"`
+	StayCount      int        `json:"stayCount"`
+	CreatedAt      time.Time  `json:"createdAt"`
+	Nationality    *string    `json:"nationality"`
+	DocumentNumber *string    `json:"documentNumber"`
+	Notes          string     `json:"notes"`
+	UpdatedAt      time.Time  `json:"updatedAt"`
 }
 
-// Segment is a room allocation segment of a line.
-type Segment struct {
-	AllocationID uuid.UUID `json:"allocationId"`
-	RoomID       uuid.UUID `json:"roomId"`
-	RoomNumber   string    `json:"roomNumber"`
-	From         string    `json:"from"`
-	To           string    `json:"to"`
-	Status       string    `json:"status"`
+// guestCols selects GuestSummary for alias g; $1 must be the property ID.
+const guestCols = `g.id, coalesce(g.created_property_id, $1), g.first_name, g.last_name, g.email, g.phone,
+	(SELECT value FROM guest_preferences gp WHERE gp.guest_id = g.id AND gp.key = 'general'),
+	(SELECT count(*) FROM reservation_guests rg JOIN reservations r ON r.id = rg.reservation_id
+	  WHERE rg.guest_id = g.id AND r.property_id = $1 AND r.status IN ('confirmed', 'checked_in', 'checked_out'))::int,
+	g.created_at, g.nationality, g.document_number, g.notes, g.updated_at`
+
+// Assignment is a room allocation segment [startDate, endDate) of a room line.
+type Assignment struct {
+	AllocationID         uuid.UUID   `json:"allocationId"`
+	RoomLineID           uuid.UUID   `json:"roomLineId"`
+	RoomTypeID           uuid.UUID   `json:"roomTypeId"`
+	RoomTypeName         string      `json:"roomTypeName"`
+	RoomID               uuid.UUID   `json:"roomId"`
+	RoomNumber           string      `json:"roomNumber"`
+	StartDate            string      `json:"startDate"`
+	EndDate              string      `json:"endDate"`
+	NightlySnapshotTotal money.Money `json:"nightlySnapshotTotal"`
+	Status               string      `json:"status"`
 }
 
 // NightView is a confirmed nightly price.
@@ -226,23 +244,20 @@ type NightView struct {
 	Source   string      `json:"source"`
 }
 
-// LineView is one room line of a reservation.
+// LineView is one room line of a reservation (backend extra).
 type LineView struct {
-	ID           uuid.UUID   `json:"id"`
+	RoomLineID   uuid.UUID   `json:"roomLineId"`
 	LineNo       int         `json:"lineNo"`
 	RoomTypeID   uuid.UUID   `json:"roomTypeId"`
-	RoomTypeCode string      `json:"roomTypeCode"`
 	RoomTypeName string      `json:"roomTypeName"`
 	RatePlanID   *uuid.UUID  `json:"ratePlanId"`
 	Adults       int         `json:"adults"`
 	Children     int         `json:"children"`
 	Status       string      `json:"status"`
-	CurrentRoom  *Segment    `json:"currentRoom"`
-	Segments     []Segment   `json:"segments"`
 	Nights       []NightView `json:"nights"`
 }
 
-// PriceView is the reservation price breakdown.
+// PriceView is the reservation price breakdown (backend extra).
 type PriceView struct {
 	RoomTotal     money.Money `json:"roomTotal"`
 	DiscountTotal money.Money `json:"discountTotal"`
@@ -251,93 +266,120 @@ type PriceView struct {
 	GrandTotal    money.Money `json:"grandTotal"`
 }
 
-// ReservationView is the staff reservation representation.
-type ReservationView struct {
-	ID               uuid.UUID      `json:"id"`
-	PropertyID       uuid.UUID      `json:"propertyId"`
-	BookingReference string         `json:"bookingReference"`
-	Source           string         `json:"source"`
-	Status           string         `json:"status"`
-	PaymentStatus    string         `json:"paymentStatus"`
-	Arrival          string         `json:"arrival"`
-	Departure        string         `json:"departure"`
-	Nights           int            `json:"nights"`
-	Adults           int            `json:"adults"`
-	Children         int            `json:"children"`
-	PrimaryGuest     GuestSummary   `json:"primaryGuest"`
-	Guests           []GuestSummary `json:"guests"`
-	Lines            []LineView     `json:"lines"`
-	Price            PriceView      `json:"price"`
-	Discount         *Discount      `json:"discount"`
-	FolioID          *uuid.UUID     `json:"folioId"`
-	Balance          money.Money    `json:"balance"`
-	Notes            string         `json:"notes"`
-	CancelReason     *string        `json:"cancelReason"`
-	CreatedAt        time.Time      `json:"createdAt"`
-	UpdatedAt        time.Time      `json:"updatedAt"`
-	CheckedInAt      *time.Time     `json:"checkedInAt"`
-	CheckedOutAt     *time.Time     `json:"checkedOutAt"`
-	CancelledAt      *time.Time     `json:"cancelledAt"`
-	NoShowAt         *time.Time     `json:"noShowAt"`
-	Version          int            `json:"version"`
+// HistoryEntry is an audited action on the reservation.
+type HistoryEntry struct {
+	EventID    uuid.UUID `json:"eventId"`
+	Action     string    `json:"action"`
+	ActorEmail *string   `json:"actorEmail"`
+	Reason     *string   `json:"reason"`
+	OccurredAt time.Time `json:"occurredAt"`
+}
+
+// ReservationSummary is a reservation list row.
+type ReservationSummary struct {
+	ReservationID     uuid.UUID    `json:"reservationId"`
+	PropertyID        uuid.UUID    `json:"propertyId"`
+	BookingReference  string       `json:"bookingReference"`
+	Source            string       `json:"source"`
+	Status            string       `json:"status"`
+	PaymentStatus     string       `json:"paymentStatus"`
+	Arrival           string       `json:"arrival"`
+	Departure         string       `json:"departure"`
+	PrimaryGuestID    uuid.UUID    `json:"primaryGuestId"`
+	PrimaryGuestName  string       `json:"primaryGuestName"`
+	PrimaryGuestEmail *string      `json:"primaryGuestEmail"`
+	RoomCount         int          `json:"roomCount"`
+	RoomNumbers       []string     `json:"roomNumbers"`
+	ConfirmedTotal    money.Money  `json:"confirmedTotal"`
+	OriginalTotal     *money.Money `json:"originalTotal"`
+	FolioID           *uuid.UUID   `json:"folioId"`
+	CreatedAt         time.Time    `json:"createdAt"`
+}
+
+// summaryCols selects ReservationSummary for reservations r joined with guests g.
+const summaryCols = `r.id, r.property_id, r.booking_reference, r.source, r.status, r.payment_status, to_char(r.arrival, 'YYYY-MM-DD'),
+	to_char(r.departure, 'YYYY-MM-DD'), g.id, g.first_name || ' ' || g.last_name, g.email,
+	(SELECT count(*) FROM reservation_lines l WHERE l.reservation_id = r.id AND l.status = 'active')::int,
+	coalesce((SELECT array_agg(DISTINCT rm.number) FROM room_allocations a JOIN rooms rm ON rm.id = a.room_id
+	          WHERE a.reservation_id = r.id AND a.status IN ('confirmed', 'in_house')), '{}'),
+	jsonb_build_object('amountMinor', r.grand_total_minor, 'currency', r.currency),
+	CASE WHEN r.original_total_minor <> r.grand_total_minor
+	     THEN jsonb_build_object('amountMinor', r.original_total_minor, 'currency', r.currency) END,
+	(SELECT f.id FROM folios f WHERE f.reservation_id = r.id), r.created_at`
+
+// ReservationDetail is the full staff reservation; fields after History are backend extras.
+type ReservationDetail struct {
+	ReservationSummary
+	Adults          int            `json:"adults"`
+	Children        int            `json:"children"`
+	SpecialRequests *string        `json:"specialRequests"`
+	DiscountMinor   int64          `json:"discountMinor"`
+	Assignments     []Assignment   `json:"assignments"`
+	Guests          []GuestSummary `json:"guests"`
+	History         []HistoryEntry `json:"history"`
+	Lines           []LineView     `json:"lines"`
+	Price           PriceView      `json:"price"`
+	Discount        *Discount      `json:"discount"`
+	BalanceDue      money.Money    `json:"balanceDue"`
+	CancelReason    *string        `json:"cancelReason"`
+	CheckedInAt     *time.Time     `json:"checkedInAt"`
+	CheckedOutAt    *time.Time     `json:"checkedOutAt"`
+	CancelledAt     *time.Time     `json:"cancelledAt"`
+	NoShowAt        *time.Time     `json:"noShowAt"`
+	UpdatedAt       time.Time      `json:"updatedAt"`
+	Version         int            `json:"version"`
+	AffectedRooms   []AffectedRoom `json:"affectedRooms,omitempty"`
 }
 
 // loadReservation reads the full staff view. Returns 404 for reservations of other properties.
-func loadReservation(ctx context.Context, tx pgx.Tx, propertyID, id uuid.UUID) (*ReservationView, error) {
-	v := &ReservationView{}
-	var arrival, departure time.Time
+func loadReservation(ctx context.Context, tx pgx.Tx, propertyID, id uuid.UUID) (*ReservationDetail, error) {
+	v := &ReservationDetail{}
 	var room, disc, fee, tax, grand int64
 	var currency string
-	err := tx.QueryRow(ctx, `
-		SELECT r.id, r.property_id, r.booking_reference, r.source, r.status, r.payment_status, r.arrival, r.departure, r.adults, r.children,
-		       r.currency, r.room_total_minor, r.discount_total_minor, r.fee_total_minor, r.tax_total_minor, r.grand_total_minor,
-		       r.discount, r.notes, r.cancel_reason, r.created_at, r.updated_at, r.checked_in_at, r.checked_out_at, r.cancelled_at,
-		       r.no_show_at, r.version, f.id
-		FROM reservations r LEFT JOIN folios f ON f.reservation_id = r.id
-		WHERE r.id = $1 AND r.property_id = $2`, id, propertyID).
-		Scan(&v.ID, &v.PropertyID, &v.BookingReference, &v.Source, &v.Status, &v.PaymentStatus, &arrival, &departure, &v.Adults, &v.Children,
-			&currency, &room, &disc, &fee, &tax, &grand, &v.Discount, &v.Notes, &v.CancelReason, &v.CreatedAt, &v.UpdatedAt,
-			&v.CheckedInAt, &v.CheckedOutAt, &v.CancelledAt, &v.NoShowAt, &v.Version, &v.FolioID)
+	err := tx.QueryRow(ctx, `SELECT `+summaryCols+`, r.adults, r.children, nullif(r.notes, ''), r.discount_total_minor,
+		r.currency, r.room_total_minor, r.fee_total_minor, r.tax_total_minor, r.grand_total_minor, r.discount, r.cancel_reason,
+		r.checked_in_at, r.checked_out_at, r.cancelled_at, r.no_show_at, r.updated_at, r.version
+		FROM reservations r JOIN guests g ON g.id = r.primary_guest_id WHERE r.id = $1 AND r.property_id = $2`, id, propertyID).
+		Scan(&v.ReservationID, &v.PropertyID, &v.BookingReference, &v.Source, &v.Status, &v.PaymentStatus, &v.Arrival, &v.Departure,
+			&v.PrimaryGuestID, &v.PrimaryGuestName, &v.PrimaryGuestEmail, &v.RoomCount, &v.RoomNumbers, &v.ConfirmedTotal,
+			&v.OriginalTotal, &v.FolioID, &v.CreatedAt, &v.Adults, &v.Children, &v.SpecialRequests, &v.DiscountMinor,
+			&currency, &room, &fee, &tax, &grand, &v.Discount, &v.CancelReason, &v.CheckedInAt, &v.CheckedOutAt, &v.CancelledAt,
+			&v.NoShowAt, &v.UpdatedAt, &v.Version)
 	if db.IsNoRows(err) {
 		return nil, httpx.NotFound("reservation")
 	}
 	if err != nil {
 		return nil, err
 	}
-	v.Arrival, v.Departure, v.Nights = dates.Format(arrival), dates.Format(departure), dates.NightCount(arrival, departure)
+	disc = v.DiscountMinor
 	v.Price = PriceView{money.New(room, currency), money.New(disc, currency), money.New(fee, currency), money.New(tax, currency), money.New(grand, currency)}
-	v.Balance = money.New(0, currency)
+	v.BalanceDue = money.New(0, currency)
 	if v.FolioID != nil {
 		t, err := billing.FolioTotals(ctx, tx, *v.FolioID)
 		if err != nil {
 			return nil, err
 		}
-		v.Balance.AmountMinor = t.Balance
+		v.BalanceDue.AmountMinor = t.Balance
 	}
 
-	rows, err := tx.Query(ctx, `SELECT g.id, g.first_name, g.last_name, g.email, g.phone, rg.is_primary
-		FROM reservation_guests rg JOIN guests g ON g.id = rg.guest_id WHERE rg.reservation_id = $1 ORDER BY rg.is_primary DESC, g.last_name`, id)
+	rows, err := tx.Query(ctx, `SELECT `+guestCols+` FROM reservation_guests rg JOIN guests g ON g.id = rg.guest_id
+		WHERE rg.reservation_id = $2 ORDER BY rg.is_primary DESC, g.last_name, g.id`, propertyID, id)
 	if err != nil {
 		return nil, err
 	}
 	if v.Guests, err = pgx.CollectRows(rows, pgx.RowToStructByPos[GuestSummary]); err != nil {
 		return nil, err
 	}
-	for _, g := range v.Guests {
-		if g.IsPrimary {
-			v.PrimaryGuest = g
-		}
-	}
 
-	rows, err = tx.Query(ctx, `SELECT l.id, l.line_no, l.room_type_id, rt.code, rt.name, l.rate_plan_id, l.adults, l.children, l.status
+	rows, err = tx.Query(ctx, `SELECT l.id, l.line_no, l.room_type_id, rt.name, l.rate_plan_id, l.adults, l.children, l.status
 		FROM reservation_lines l JOIN room_types rt ON rt.id = l.room_type_id WHERE l.reservation_id = $1 ORDER BY l.line_no`, id)
 	if err != nil {
 		return nil, err
 	}
 	v.Lines, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (LineView, error) {
 		var l LineView
-		err := r.Scan(&l.ID, &l.LineNo, &l.RoomTypeID, &l.RoomTypeCode, &l.RoomTypeName, &l.RatePlanID, &l.Adults, &l.Children, &l.Status)
-		l.Segments, l.Nights = []Segment{}, []NightView{}
+		err := r.Scan(&l.RoomLineID, &l.LineNo, &l.RoomTypeID, &l.RoomTypeName, &l.RatePlanID, &l.Adults, &l.Children, &l.Status)
+		l.Nights = []NightView{}
 		return l, err
 	})
 	if err != nil {
@@ -345,46 +387,20 @@ func loadReservation(ctx context.Context, tx pgx.Tx, propertyID, id uuid.UUID) (
 	}
 	idx := map[uuid.UUID]int{}
 	for i, l := range v.Lines {
-		idx[l.ID] = i
-	}
-	rows, err = tx.Query(ctx, `SELECT a.reservation_line_id, a.id, a.room_id, rm.number, to_char(lower(a.stay), 'YYYY-MM-DD'),
-		to_char(upper(a.stay), 'YYYY-MM-DD'), a.status
-		FROM room_allocations a JOIN rooms rm ON rm.id = a.room_id
-		WHERE a.reservation_id = $1 AND a.status <> 'released' ORDER BY lower(a.stay), a.created_at`, id)
-	if err != nil {
-		return nil, err
-	}
-	for rows.Next() {
-		var lineID uuid.UUID
-		var s Segment
-		if err := rows.Scan(&lineID, &s.AllocationID, &s.RoomID, &s.RoomNumber, &s.From, &s.To, &s.Status); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		if i, ok := idx[lineID]; ok {
-			v.Lines[i].Segments = append(v.Lines[i].Segments, s)
-			seg := s
-			if s.Status != "completed" || v.Lines[i].CurrentRoom == nil {
-				v.Lines[i].CurrentRoom = &seg
-			}
-		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
+		idx[l.RoomLineID] = i
 	}
 	rows, err = tx.Query(ctx, `SELECT reservation_line_id, night, rate_minor, discount_minor, tax_minor, revision, rate_source
 		FROM nightly_prices WHERE reservation_id = $1 AND superseded_at IS NULL ORDER BY night`, id)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	for rows.Next() {
 		var lineID uuid.UUID
 		var night time.Time
 		var rate, d, t int64
 		var nv NightView
 		if err := rows.Scan(&lineID, &night, &rate, &d, &t, &nv.Revision, &nv.Source); err != nil {
+			rows.Close()
 			return nil, err
 		}
 		nv.Date, nv.Rate, nv.Discount, nv.Tax = dates.Format(night), money.New(rate, currency), money.New(d, currency), money.New(t, currency)
@@ -392,7 +408,43 @@ func loadReservation(ctx context.Context, tx pgx.Tx, propertyID, id uuid.UUID) (
 			v.Lines[i].Nights = append(v.Lines[i].Nights, nv)
 		}
 	}
-	return v, rows.Err()
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	rows, err = tx.Query(ctx, `
+		SELECT a.id, a.reservation_line_id, l.room_type_id, rt.name, a.room_id, rm.number, to_char(lower(a.stay), 'YYYY-MM-DD'),
+		       to_char(upper(a.stay), 'YYYY-MM-DD'),
+		       jsonb_build_object('amountMinor', coalesce((SELECT sum(np.rate_minor - np.discount_minor + np.tax_minor) FROM nightly_prices np
+		         WHERE np.reservation_line_id = a.reservation_line_id AND np.superseded_at IS NULL AND a.stay @> np.night), 0), 'currency', $2::text),
+		       a.status
+		FROM room_allocations a JOIN rooms rm ON rm.id = a.room_id
+		JOIN reservation_lines l ON l.id = a.reservation_line_id JOIN room_types rt ON rt.id = l.room_type_id
+		WHERE a.reservation_id = $1 AND a.status <> 'released' ORDER BY a.line_no, lower(a.stay)`, id, currency)
+	if err != nil {
+		return nil, err
+	}
+	if v.Assignments, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Assignment]); err != nil {
+		return nil, err
+	}
+	if v.Assignments == nil {
+		v.Assignments = []Assignment{}
+	}
+
+	rows, err = tx.Query(ctx, `SELECT a.id, a.action, i.email, a.reason, a.occurred_at FROM audit_events a
+		LEFT JOIN identities i ON i.id = a.actor_identity_id
+		WHERE a.target_type = 'reservation' AND a.target_id = $1 ORDER BY a.occurred_at, a.id`, id.String())
+	if err != nil {
+		return nil, err
+	}
+	if v.History, err = pgx.CollectRows(rows, pgx.RowToStructByPos[HistoryEntry]); err != nil {
+		return nil, err
+	}
+	if v.History == nil {
+		v.History = []HistoryEntry{}
+	}
+	return v, nil
 }
 
 // QuoteView is the client representation of a priced quote.
