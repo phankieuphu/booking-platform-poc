@@ -16,6 +16,7 @@ import (
 type SeasonalRule struct {
 	ID         uuid.UUID
 	RoomTypeID *uuid.UUID
+	RatePlanID *uuid.UUID
 	From, To   time.Time // half-open
 	DaysOfWeek int       // bit (ISO weekday - 1)
 	Kind       string    // percent (basis points) | amount (minor units) | override (minor units)
@@ -23,24 +24,28 @@ type SeasonalRule struct {
 	Priority   int
 }
 
-func (r SeasonalRule) applies(night time.Time, roomTypeID uuid.UUID) bool {
+func (r SeasonalRule) applies(night time.Time, roomTypeID uuid.UUID, ratePlanID *uuid.UUID) bool {
 	if night.Before(r.From) || !night.Before(r.To) {
 		return false
 	}
 	if r.RoomTypeID != nil && *r.RoomTypeID != roomTypeID {
 		return false
 	}
+	if r.RatePlanID != nil && (ratePlanID == nil || *r.RatePlanID != *ratePlanID) {
+		return false
+	}
 	iso := int(night.Weekday()+6) % 7 // Monday = 0
 	return r.DaysOfWeek&(1<<iso) != 0
 }
 
-// NightlyRate applies the single highest-priority matching rule to a base rate. Ties go to the
-// rule with the greater ID (the most recently created). Rates never go below zero.
-func NightlyRate(base int64, night time.Time, roomTypeID uuid.UUID, rules []SeasonalRule) (int64, string) {
+// NightlyRate applies the single highest-priority matching rule to a base rate. Rules may be
+// scoped to a room type and/or a rate plan. Ties go to the rule with the greater ID (the most
+// recently created). Rates never go below zero.
+func NightlyRate(base int64, night time.Time, roomTypeID uuid.UUID, ratePlanID *uuid.UUID, rules []SeasonalRule) (int64, string) {
 	var best *SeasonalRule
 	for i := range rules {
 		r := &rules[i]
-		if !r.applies(night, roomTypeID) {
+		if !r.applies(night, roomTypeID, ratePlanID) {
 			continue
 		}
 		if best == nil || r.Priority > best.Priority || (r.Priority == best.Priority && r.ID.String() > best.ID.String()) {
@@ -108,7 +113,7 @@ func PriceLines(lines []QuoteLine, arrival, departure time.Time, rules []Seasona
 	for i, l := range lines {
 		l.Nights = nil
 		for _, d := range dates.Nights(arrival, departure) {
-			rate, src := NightlyRate(l.BaseRate, d, l.RoomTypeID, rules)
+			rate, src := NightlyRate(l.BaseRate, d, l.RoomTypeID, l.RatePlanID, rules)
 			l.Nights = append(l.Nights, Night{Date: d, RateMinor: rate, Source: src})
 		}
 		out[i] = l

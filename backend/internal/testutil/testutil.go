@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -138,6 +139,9 @@ var DefaultNow = time.Date(2026, 3, 2, 15, 0, 0, 0, time.UTC)
 // NewEnv provisions a migrated database and starts the API on an httptest server.
 func NewEnv(t testing.TB) *Env {
 	t.Helper()
+	if os.Getenv("TEST_LOG") == "" {
+		slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})))
+	}
 	name := CreateDatabase(t)
 	if _, err := Migrator(t, name).Up(context.Background()); err != nil {
 		t.Fatalf("migrate: %v", err)
@@ -155,7 +159,7 @@ func NewEnv(t testing.TB) *Env {
 	t.Cleanup(c.Close)
 	clk := clock.NewFixed(DefaultNow)
 	cfg := config.Load()
-	cfg.SessionTTL = 12 * time.Hour
+	cfg.SessionTTL = 30 * 24 * time.Hour // tests move the clock across days
 	cfg.LookupRateLimit, cfg.LookupRateWindow, cfg.LoginRateLimit = 1000, time.Minute, 1000
 	deps := app.Deps{DB: database, Clock: clk, Cache: c, Cfg: cfg, Auth: &auth.Authenticator{DB: database, Clock: clk}}
 	payments := &billing.Payments{DB: database, Provider: &billing.Simulator{DB: database}, Clock: clk}

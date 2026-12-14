@@ -65,7 +65,7 @@ func loadRoomTypes(ctx context.Context, tx pgx.Tx, propertyID uuid.UUID) (map[uu
 }
 
 func loadRules(ctx context.Context, tx pgx.Tx, propertyID uuid.UUID, arrival, departure time.Time) ([]SeasonalRule, error) {
-	rows, err := tx.Query(ctx, `SELECT id, room_type_id, lower(during), upper(during), days_of_week, adjustment_kind, adjustment_value, priority
+	rows, err := tx.Query(ctx, `SELECT id, room_type_id, rate_plan_id, lower(during), upper(during), days_of_week, adjustment_kind, adjustment_value, priority
 		FROM seasonal_rules WHERE property_id = $1 AND is_active AND during && daterange($2::date, $3::date)`, propertyID, arrival, departure)
 	if err != nil {
 		return nil, err
@@ -245,4 +245,15 @@ func InsertAllocation(ctx context.Context, tx pgx.Tx, a Allocation) (uuid.UUID, 
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, daterange($9::date, $10::date), $11)`,
 		a.TenantID, a.PropertyID, id, a.RoomID, a.HoldID, a.ReservationID, a.LineID, a.LineNo, a.From, a.To, a.Status)
 	return id, err
+}
+
+// ExpireAllHolds releases every expired, still-active hold visible in the current tenant scope
+// (used by the worker's sweep; checkout and hold creation also expire holds inline).
+func ExpireAllHolds(ctx context.Context, tx pgx.Tx, now time.Time) (int64, error) {
+	tag, err := tx.Exec(ctx, `
+		WITH expired AS (
+		  UPDATE holds SET status = 'expired' WHERE status = 'active' AND expires_at <= $1 RETURNING id)
+		UPDATE room_allocations SET status = 'released', release_reason = 'hold_expired', updated_at = now()
+		WHERE hold_id IN (SELECT id FROM expired) AND status = 'held'`, now)
+	return tag.RowsAffected(), err
 }

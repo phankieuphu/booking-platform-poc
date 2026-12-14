@@ -44,9 +44,11 @@ func BusinessDate(now time.Time, loc *time.Location) time.Time {
 	return time.Date(l.Year(), l.Month(), l.Day(), 0, 0, 0, 0, time.UTC)
 }
 
-// LocalInstant returns the UTC instant of a wall-clock time on a civil date in loc.
+// LocalInstant returns the UTC instant of a wall-clock time on a civil date in loc. The wall
+// clock is built field by field (not midnight plus elapsed time) so DST transitions are honoured.
 func LocalInstant(date time.Time, clock time.Duration, loc *time.Location) time.Time {
-	return time.Date(date.Year(), date.Month(), date.Day(), 0, 0, 0, 0, loc).Add(clock).UTC()
+	h, m, s := int(clock/time.Hour), int(clock%time.Hour/time.Minute), int(clock%time.Minute/time.Second)
+	return time.Date(date.Year(), date.Month(), date.Day(), h, m, s, 0, loc).UTC()
 }
 
 // ParseClock parses HH:MM or HH:MM:SS into a duration since midnight.

@@ -74,9 +74,10 @@ func (m *Module) platformTenants(c *gin.Context) error {
 	if err != nil {
 		return err
 	}
-	order, after := `t.name, t.id`, `(t.name, t.id) > ($4, $6)`
+	order, after := `t.name, t.id`, `(t.name, t.id) > ($4::text, $5::uuid)`
+	var curKey any = cur.Name
 	if sort == "-createdAt" {
-		order, after = `t.created_at DESC, t.id DESC`, `(t.created_at, t.id) < ($5, $6)`
+		order, after, curKey = `t.created_at DESC, t.id DESC`, `(t.created_at, t.id) < ($4::timestamptz, $5::uuid)`, cur.At
 	}
 	q := strings.TrimSpace(c.Query("q"))
 	var out httpx.List[PlatformTenant]
@@ -85,7 +86,7 @@ func (m *Module) platformTenants(c *gin.Context) error {
 			WHERE ($1 = '' OR t.name ILIKE '%' || $1 || '%' OR t.slug ILIKE '%' || $1 || '%' OR t.legal_name ILIKE '%' || $1 || '%')
 			  AND ($2 = '' OR t.status = $2)
 			  AND ($3::boolean = false OR `+after+`)
-			ORDER BY `+order+` LIMIT $7`, q, status, has, cur.Name, cur.At, cur.ID, page.Limit+1)
+			ORDER BY `+order+` LIMIT $6`, q, status, has, curKey, cur.ID, page.Limit+1)
 		if err != nil {
 			return err
 		}

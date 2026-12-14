@@ -654,7 +654,7 @@ func (m *Module) rewriteNights(ctx context.Context, x *cmdCtx, lineID uuid.UUID,
 		}
 		var nights []Night
 		for _, d := range add {
-			rate, src := NightlyRate(base, d, roomTypeID, rules)
+			rate, src := NightlyRate(base, d, roomTypeID, plan, rules)
 			nights = append(nights, Night{Date: d, RateMinor: rate, Source: src})
 		}
 		line := []QuoteLine{{LineNo: lineNo, RoomTypeID: roomTypeID, RatePlanID: plan, Nights: nights}}
