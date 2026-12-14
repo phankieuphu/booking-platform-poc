@@ -71,6 +71,52 @@ export const queryKeys = {
         "reservations",
         reservationId,
       ] as const,
+    reservationPolicyAssessment: (
+      tenantId: UUID | null,
+      propertyId: UUID,
+      reservationId: UUID,
+      action: "cancel" | "no_show",
+    ) =>
+      [
+        "tenant",
+        tenantId,
+        "property",
+        propertyId,
+        "reservations",
+        reservationId,
+        "policy-assessment",
+        action,
+      ] as const,
+    policiesOverview: (tenantId: UUID | null, propertyId: UUID) =>
+      ["tenant", tenantId, "property", propertyId, "policies", "overview"] as const,
+    policiesHistory: (
+      tenantId: UUID | null,
+      propertyId: UUID,
+      params: Record<string, unknown>,
+    ) =>
+      [
+        "tenant",
+        tenantId,
+        "property",
+        propertyId,
+        "policies",
+        "history",
+        params,
+      ] as const,
+    policyVersion: (
+      tenantId: UUID | null,
+      propertyId: UUID,
+      versionId: UUID,
+    ) =>
+      [
+        "tenant",
+        tenantId,
+        "property",
+        propertyId,
+        "policies",
+        "versions",
+        versionId,
+      ] as const,
     guests: (
       tenantId: UUID | null,
       propertyId: UUID,

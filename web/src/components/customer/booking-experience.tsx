@@ -38,6 +38,10 @@ import {
   PendingMutationBanner,
 } from "@/components/shared/state-views";
 import { HoldCountdown } from "@/components/customer/hold-countdown";
+import {
+  AgreedTermsSummary,
+  TaxBreakdownList,
+} from "@/components/customer/policy-terms-card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -180,7 +184,15 @@ export function CustomerBookingExperience({
         checkoutIdempotencyKeyRef.current,
       );
 
-      return { status: res.status, data: res.data, guestEmail: email.trim() };
+      return {
+        status: res.status,
+        data: {
+          ...res.data,
+          agreedTerms: res.data.agreedTerms ?? activeHold.policy,
+          taxBreakdown: res.data.taxBreakdown ?? activeHold.taxBreakdown,
+        },
+        guestEmail: email.trim(),
+      };
     },
     onSettled: () => {
       setPendingNote(null);
@@ -239,6 +251,7 @@ export function CustomerBookingExperience({
               ...cur,
               paymentState: fresh.paymentState,
               reservationState: fresh.reservationState,
+              agreedTerms: fresh.agreedTerms ?? cur.agreedTerms,
             }
           : cur,
       );
@@ -338,6 +351,14 @@ export function CustomerBookingExperience({
               </dd>
             </div>
           </dl>
+
+          <TaxBreakdownList lines={confirmation.taxBreakdown} />
+
+          <AgreedTermsSummary
+            terms={confirmation.agreedTerms}
+            currency={confirmation.confirmedTotal.currency}
+            heading="Agreed Booking Terms"
+          />
 
           <div className="flex flex-wrap gap-3">
             <Button
@@ -673,6 +694,15 @@ export function CustomerBookingExperience({
                     </div>
                   </div>
 
+                  {/* Checkout Terms Agreement Summary */}
+                  {activeHold.policy && (
+                    <AgreedTermsSummary
+                      terms={activeHold.policy}
+                      currency={activeHold.grandTotal.currency}
+                      heading="Cancellation, No-Show & Tax Terms"
+                    />
+                  )}
+
                   <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
                     <Button
                       variant="outline"
@@ -739,10 +769,23 @@ export function CustomerBookingExperience({
                   <span>{formatMoney(activeHold.taxTotal)}</span>
                 </div>
               </div>
+              <TaxBreakdownList lines={activeHold.taxBreakdown} />
               <div className="flex justify-between border-t border-border pt-3 text-base font-bold">
                 <span>Total</span>
                 <span>{formatMoney(activeHold.grandTotal)}</span>
               </div>
+              {activeHold.policy && (
+                <p className="text-[11px] text-muted-foreground">
+                  {activeHold.policy.tax.mode === "inclusive"
+                    ? "Room total includes applicable taxes."
+                    : "Applicable taxes are itemized above."}{" "}
+                  Terms pinned under{" "}
+                  <span className="font-mono">
+                    v{activeHold.policy.versionNo}
+                  </span>{" "}
+                  ({activeHold.policy.timeZone}).
+                </p>
+              )}
             </CardContent>
           </Card>
         </div>

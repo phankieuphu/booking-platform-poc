@@ -22,6 +22,11 @@ import { FormField } from "@/components/shared/form-field";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import {
+  AgreedTermsSummary,
+  TaxBreakdownList,
+} from "@/components/customer/policy-terms-card";
+import { PolicyCommandDialog } from "@/components/hotel/policy-command-dialog";
+import {
   EmptyState,
   ErrorBanner,
   LoadingState,
@@ -50,8 +55,11 @@ export default function HotelReservationDetailPage() {
 
   const [notice, setNotice] = useState<string | null>(null);
   const [confirmAction, setConfirmAction] = useState<
-    "check_in" | "check_out" | "cancel" | "no_show" | null
+    "check_in" | "check_out" | null
   >(null);
+  const [policyAction, setPolicyAction] = useState<"cancel" | "no_show" | null>(
+    null,
+  );
   const [actionReason, setActionReason] = useState("");
 
   // Transfer dialog state
@@ -67,6 +75,7 @@ export default function HotelReservationDetailPage() {
   const [editArrival, setEditArrival] = useState("");
   const [editDeparture, setEditDeparture] = useState("");
   const [editReprice, setEditReprice] = useState(true);
+  const [editApplyCurrentPolicy, setEditApplyCurrentPolicy] = useState(false);
   const [editReason, setEditReason] = useState("");
 
   const detailQuery = useQuery({
@@ -98,27 +107,15 @@ export default function HotelReservationDetailPage() {
   };
 
   const commandMutation = useMutation({
-    mutationFn: async (
-      action: "check_in" | "check_out" | "cancel" | "no_show",
-    ) => {
+    mutationFn: async (action: "check_in" | "check_out") => {
       const reason = actionReason.trim();
       if (action === "check_in") {
         return api.checkInReservation(activePropertyId!, reservationId, {
           reason: reason || undefined,
         });
       }
-      if (action === "check_out") {
-        return api.checkOutReservation(activePropertyId!, reservationId, {
-          reason: reason || undefined,
-        });
-      }
-      if (action === "cancel") {
-        return api.cancelReservation(activePropertyId!, reservationId, {
-          reason: reason || "Cancelled by hotel staff",
-        });
-      }
-      return api.markNoShowReservation(activePropertyId!, reservationId, {
-        reason: reason || "Marked no-show after property cutoff",
+      return api.checkOutReservation(activePropertyId!, reservationId, {
+        reason: reason || undefined,
       });
     },
     onSuccess: (updated, action) => {
@@ -167,6 +164,7 @@ export default function HotelReservationDetailPage() {
         arrival: editArrival,
         departure: editDeparture,
         reprice: editReprice,
+        ...(editApplyCurrentPolicy ? { applyCurrentPolicy: true } : {}),
         reason: editReason.trim() || undefined,
       }),
     onSuccess: (updated) => {
@@ -180,7 +178,11 @@ export default function HotelReservationDetailPage() {
       );
       invalidateProperty();
       setEditOpen(false);
-      setNotice("Reservation dates updated.");
+      setNotice(
+        editApplyCurrentPolicy
+          ? "Reservation updated and re-pinned to the property's current operating policy."
+          : "Reservation dates updated.",
+      );
     },
   });
 
@@ -307,6 +309,7 @@ export default function HotelReservationDetailPage() {
               setEditArrival(res.arrival);
               setEditDeparture(res.departure);
               setEditReprice(true);
+              setEditApplyCurrentPolicy(false);
               setEditReason("");
               setEditOpen(true);
             }}
@@ -318,7 +321,7 @@ export default function HotelReservationDetailPage() {
             disabled={!canNoShow}
             onClick={() => {
               commandMutation.reset();
-              setConfirmAction("no_show");
+              setPolicyAction("no_show");
             }}
           >
             <UserX className="h-4 w-4" aria-hidden="true" />
@@ -329,7 +332,7 @@ export default function HotelReservationDetailPage() {
             disabled={!canCancel}
             onClick={() => {
               commandMutation.reset();
-              setConfirmAction("cancel");
+              setPolicyAction("cancel");
             }}
           >
             <Ban className="h-4 w-4" aria-hidden="true" />
@@ -382,6 +385,18 @@ export default function HotelReservationDetailPage() {
           </CardHeader>
         </Card>
       </div>
+
+      {/* Pinned Operating Policy Terms & Tax Breakdown */}
+      {(res.agreedTerms || (res.taxBreakdown && res.taxBreakdown.length > 0)) && (
+        <div className="space-y-3">
+          <AgreedTermsSummary
+            terms={res.agreedTerms}
+            currency={res.confirmedTotal.currency}
+            heading="Pinned Operating Policy Terms"
+          />
+          <TaxBreakdownList lines={res.taxBreakdown} />
+        </div>
+      )}
 
       {/* Physical Room Allocations */}
       <Card>
@@ -455,54 +470,66 @@ export default function HotelReservationDetailPage() {
         </CardContent>
       </Card>
 
-      {/* Confirm Stay Action Dialog */}
+      {/* Confirm Check-In / Check-Out Dialog */}
       <ConfirmDialog
         open={Boolean(confirmAction)}
         onOpenChange={(open) => !open && setConfirmAction(null)}
         title={
           confirmAction === "check_in"
             ? "Check in guest?"
-            : confirmAction === "check_out"
-              ? "Check out guest?"
-              : confirmAction === "cancel"
-                ? "Cancel reservation?"
-                : "Mark reservation as no-show?"
+            : "Check out guest?"
         }
         description={
           confirmAction === "check_out"
             ? "Check-out ends occupancy and sets the physical room to cleaning."
-            : confirmAction === "cancel" || confirmAction === "no_show"
-              ? "Future room allocations will be released immediately. Any refund is handled separately in Billing."
-              : "Check-in begins active occupancy on the assigned physical room(s)."
+            : "Check-in begins active occupancy on the assigned physical room(s)."
         }
         confirmLabel={
           confirmAction === "check_in"
             ? "Confirm Check-In"
-            : confirmAction === "check_out"
-              ? "Confirm Check-Out"
-              : confirmAction === "cancel"
-                ? "Cancel Reservation"
-                : "Confirm No-Show"
+            : "Confirm Check-Out"
         }
-        destructive={confirmAction === "cancel" || confirmAction === "no_show"}
         isPending={commandMutation.isPending}
         onConfirm={() => {
           if (confirmAction) commandMutation.mutate(confirmAction);
         }}
       >
-        <FormField
-          id="cmd-reason"
-          label="Audit reason"
-          required={confirmAction === "cancel" || confirmAction === "no_show"}
-        >
+        <FormField id="cmd-reason" label="Audit reason">
           <Input
             id="cmd-reason"
             value={actionReason}
             onChange={(e) => setActionReason(e.target.value)}
-            placeholder="Optional note or required cancellation/no-show reason"
+            placeholder="Optional check-in / check-out note"
           />
         </FormField>
       </ConfirmDialog>
+
+      {/* Policy-Aware Cancel / No-Show Dialog */}
+      <PolicyCommandDialog
+        open={Boolean(policyAction)}
+        onOpenChange={(open) => !open && setPolicyAction(null)}
+        action={policyAction}
+        propertyId={activePropertyId}
+        reservationId={reservationId}
+        bookingReference={res.bookingReference}
+        onCompleted={(updated, action) => {
+          queryClient.setQueryData(
+            queryKeys.property.reservationDetail(
+              tenantId,
+              activePropertyId,
+              reservationId,
+            ),
+            updated,
+          );
+          invalidateProperty();
+          setNotice(
+            action === "cancel"
+              ? "Reservation cancelled under pinned policy and rooms released."
+              : "Reservation marked no-show under pinned policy and rooms released.",
+          );
+        }}
+        onStateConflictRefresh={() => detailQuery.refetch()}
+      />
 
       {/* Transfer Room Dialog */}
       <Dialog open={transferOpen} onOpenChange={setTransferOpen}>
@@ -650,6 +677,15 @@ export default function HotelReservationDetailPage() {
                 className="h-4 w-4 accent-primary"
               />
               Reprice stay and retain original price snapshot
+            </label>
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={editApplyCurrentPolicy}
+                onChange={(e) => setEditApplyCurrentPolicy(e.target.checked)}
+                className="h-4 w-4 accent-primary"
+              />
+              Re-pin reservation to the property&apos;s current operating policy (audited; otherwise existing agreed terms are kept)
             </label>
             <DialogFooter>
               <Button

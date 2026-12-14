@@ -11,6 +11,7 @@ import { formatBusinessDate, formatMoney } from "@/lib/format";
 import { FormField } from "@/components/shared/form-field";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { ErrorBanner, LoadingState } from "@/components/shared/state-views";
+import { AgreedTermsSummary } from "@/components/customer/policy-terms-card";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -162,6 +163,14 @@ function ReservationLookupContent() {
                   {formatMoney(lookupMutation.data.balanceDue)}
                 </dd>
               </div>
+              {lookupMutation.data.taxTotal && (
+                <div className="sm:col-span-2">
+                  <dt className="text-xs text-muted-foreground">Taxes Included / Itemized</dt>
+                  <dd className="font-medium">
+                    {formatMoney(lookupMutation.data.taxTotal)}
+                  </dd>
+                </div>
+              )}
             </dl>
 
             <div>
@@ -177,6 +186,13 @@ function ReservationLookupContent() {
                 ))}
               </ul>
             </div>
+
+            <AgreedTermsSummary
+              terms={lookupMutation.data.agreedTerms}
+              currency={lookupMutation.data.confirmedTotal.currency}
+              heading="Agreed Cancellation & No-Show Terms"
+              compact
+            />
 
             <Button asChild variant="outline" size="sm">
               <Link href={`/book/${lookupMutation.data.propertySlug}`}>

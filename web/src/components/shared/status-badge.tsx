@@ -46,6 +46,20 @@ const STATUS_MAP: Record<string, { label: string; variant: BadgeProps["variant"]
   consumption: { label: "Consumption", variant: "info" },
   transfer: { label: "Transfer", variant: "secondary" },
   adjustment: { label: "Adjustment", variant: "warning" },
+
+  // Policy versions & history
+  draft: { label: "Draft", variant: "warning" },
+  current: { label: "Current", variant: "success" },
+  scheduled: { label: "Scheduled", variant: "info" },
+  superseded: { label: "Superseded", variant: "secondary" },
+  published: { label: "Published", variant: "success" },
+  legacy: { label: "Legacy Baseline", variant: "secondary" },
+  activation_enabled: { label: "Activation Enabled", variant: "success" },
+  activation_disabled: { label: "Activation Disabled", variant: "warning" },
+
+  // Report calculation status
+  approved_baseline: { label: "Approved Baseline", variant: "success" },
+  preview_pending_signoff: { label: "Preview (Pending Sign-off)", variant: "warning" },
 };
 
 export function StatusBadge({
