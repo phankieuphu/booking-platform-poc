@@ -175,3 +175,20 @@ func TestHoldExpiryReleasesInventory(t *testing.T) {
 		t.Fatalf("expired hold should be marked, got %d", n)
 	}
 }
+
+func TestSameDayOnlineArrivalCutoff(t *testing.T) {
+	e := testutil.NewEnv(t)
+	b := e.Register("cutoff")
+	h := b.CreateHotel(t, testutil.HotelSpec{Slug: "cutoff-inn", Timezone: "Asia/Tokyo", Types: []testutil.TypeSpec{{Code: "ONE", Rate: 8000, Rooms: []string{"1"}}}})
+	b.Owner.Do("PATCH", h.Base(), map[string]any{"arrivalCutoffTime": "20:00"}).Must(t, 200)
+	body := map[string]any{"arrival": "2026-03-03", "departure": "2026-03-04", "adults": 1, "roomLines": []any{map[string]any{"roomTypeId": h.Types["ONE"], "quantity": 1}}}
+	at(e, "2026-03-03T10:59:00Z") // 19:59 in Tokyo on the arrival date
+	e.Anon().Do("POST", "/public/properties/"+h.Slug+"/holds", body).Must(t, 201)
+	at(e, "2026-03-03T11:00:00Z") // 20:00 in Tokyo
+	r := e.Anon().Do("POST", "/public/properties/"+h.Slug+"/holds", body).Must(t, 422)
+	if r.Str("fieldErrors.0.code") != "cutoff" {
+		t.Fatalf("expected cutoff field error: %s", r.Raw)
+	}
+	// Staff can still take a walk-in after the online cutoff.
+	staffBooking(t, b.Owner, h, "2026-03-03", "2026-03-04", []map[string]any{line(h.Types["ONE"], "")}, nil).Must(t, 409) // room is held
+}

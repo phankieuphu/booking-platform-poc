@@ -62,14 +62,17 @@ func readiness(d app.Deps) gin.HandlerFunc {
 		defer cancel()
 		checks := gin.H{}
 		status := http.StatusOK
-		var version int
+		// The backlog function only exists once migrations have run, so this also checks the schema.
+		var pending, dead int64
+		var oldest *time.Time
 		err := d.DB.Unscoped(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			return tx.QueryRow(ctx, `SELECT coalesce(max(version), 0) FROM schema_migrations`).Scan(&version)
+			return tx.QueryRow(ctx, `SELECT pending, dead, oldest_pending FROM app_outbox_backlog()`).Scan(&pending, &dead, &oldest)
 		})
 		if err != nil {
 			checks["postgres"], status = "unavailable", http.StatusServiceUnavailable
 		} else {
-			checks["postgres"], checks["schemaVersion"] = "ok", version
+			checks["postgres"] = "ok"
+			checks["outbox"] = gin.H{"pending": pending, "dead": dead, "oldestPendingAt": oldest}
 		}
 		switch {
 		case !d.Cache.Enabled():

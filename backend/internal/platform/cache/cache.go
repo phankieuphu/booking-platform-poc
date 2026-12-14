@@ -19,6 +19,28 @@ type Cache struct {
 
 	mu    sync.Mutex
 	local map[string]*window
+
+	// Circuit breaker: after a Redis error, skip Redis until downUntil.
+	downMu    sync.Mutex
+	downUntil time.Time
+}
+
+const breakFor = 5 * time.Second
+
+func (c *Cache) up() bool {
+	if c == nil || c.rdb == nil {
+		return false
+	}
+	c.downMu.Lock()
+	defer c.downMu.Unlock()
+	return time.Now().After(c.downUntil)
+}
+
+func (c *Cache) trip(err error) {
+	c.downMu.Lock()
+	c.downUntil = time.Now().Add(breakFor)
+	c.downMu.Unlock()
+	slog.Warn("redis unavailable; bypassing cache", "err", err, "for", breakFor.String())
 }
 
 type window struct {
@@ -37,6 +59,7 @@ func New(url string) (*Cache, error) {
 		return nil, err
 	}
 	opt.DialTimeout, opt.ReadTimeout, opt.WriteTimeout = 500*time.Millisecond, 300*time.Millisecond, 300*time.Millisecond
+	opt.MaxRetries = 0
 	c.rdb = redis.NewClient(opt)
 	return c, nil
 }
@@ -61,13 +84,13 @@ func (c *Cache) Close() {
 
 // Get returns a cached value; ok is false on miss or error.
 func (c *Cache) Get(ctx context.Context, key string) ([]byte, bool) {
-	if !c.Enabled() {
+	if !c.up() {
 		return nil, false
 	}
 	b, err := c.rdb.Get(ctx, key).Bytes()
 	if err != nil {
 		if err != redis.Nil {
-			slog.Warn("cache get failed", "err", err)
+			c.trip(err)
 		}
 		return nil, false
 	}
@@ -76,17 +99,17 @@ func (c *Cache) Get(ctx context.Context, key string) ([]byte, bool) {
 
 // Set stores a value with a TTL, ignoring errors.
 func (c *Cache) Set(ctx context.Context, key string, val []byte, ttl time.Duration) {
-	if !c.Enabled() {
+	if !c.up() {
 		return
 	}
 	if err := c.rdb.Set(ctx, key, val, ttl).Err(); err != nil {
-		slog.Warn("cache set failed", "err", err)
+		c.trip(err)
 	}
 }
 
 // Version returns a per-scope generation counter used to namespace cached read models.
 func (c *Cache) Version(ctx context.Context, scope string) (int64, bool) {
-	if !c.Enabled() {
+	if !c.up() {
 		return 0, false
 	}
 	v, err := c.rdb.Get(ctx, "ver:"+scope).Int64()
@@ -94,18 +117,21 @@ func (c *Cache) Version(ctx context.Context, scope string) (int64, bool) {
 		return 0, true
 	}
 	if err != nil {
+		c.trip(err)
 		return 0, false
 	}
 	return v, true
 }
 
 // Bump invalidates every read model in a scope by advancing its generation counter.
+// Cached entries also expire on their own TTL, so a missed bump during an outage only delays
+// invalidation by that TTL; checkout always revalidates against PostgreSQL.
 func (c *Cache) Bump(ctx context.Context, scope string) {
-	if !c.Enabled() {
+	if !c.up() {
 		return
 	}
 	if err := c.rdb.Incr(ctx, "ver:"+scope).Err(); err != nil {
-		slog.Warn("cache bump failed", "err", err)
+		c.trip(err)
 	}
 }
 
@@ -119,15 +145,16 @@ func (c *Cache) MirrorHold(ctx context.Context, holdID string, expiresAt time.Ti
 // Allow implements a fixed-window rate limit: at most limit events per window per key.
 // Redis is used when available so the limit holds across API replicas.
 func (c *Cache) Allow(ctx context.Context, key string, limit int, win time.Duration) bool {
-	if c.Enabled() {
+	if c.up() {
 		k := "rl:" + key
 		pipe := c.rdb.TxPipeline()
 		incr := pipe.Incr(ctx, k)
 		pipe.ExpireNX(ctx, k, win)
-		if _, err := pipe.Exec(ctx); err == nil {
+		_, err := pipe.Exec(ctx)
+		if err == nil {
 			return incr.Val() <= int64(limit)
 		}
-		slog.Warn("redis rate limit unavailable; using local limiter")
+		c.trip(err) // fall back to the in-process limiter
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()

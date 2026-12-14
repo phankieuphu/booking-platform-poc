@@ -42,19 +42,20 @@ func (p *Principal) Scope() db.Scope { return db.Scope{TenantID: p.TenantID, Ide
 
 // Property is the resolved property context for /properties/{propertyId} routes.
 type Property struct {
-	ID           uuid.UUID
-	TenantID     uuid.UUID
-	Name         string
-	Slug         string
-	Status       string
-	Currency     string
-	Location     *time.Location
-	Timezone     string
-	HoldMinutes  int
-	TaxRateBps   int64
-	CheckInTime  time.Duration
-	CheckOutTime time.Duration
-	NoShowCutoff time.Duration
+	ID            uuid.UUID
+	TenantID      uuid.UUID
+	Name          string
+	Slug          string
+	Status        string
+	Currency      string
+	Location      *time.Location
+	Timezone      string
+	HoldMinutes   int
+	TaxRateBps    int64
+	CheckInTime   time.Duration
+	CheckOutTime  time.Duration
+	NoShowCutoff  time.Duration
+	ArrivalCutoff time.Duration
 }
 
 const (

@@ -22,6 +22,7 @@ type Config struct {
 	LookupRateLimit     int // reservation lookups per IP per window
 	LookupRateWindow    time.Duration
 	LoginRateLimit      int
+	RegisterRateLimit   int // business registrations per IP per hour
 }
 
 // Load reads the environment with development defaults matching docker-compose.yml.
@@ -40,6 +41,7 @@ func Load() Config {
 		LookupRateLimit:     envInt("LOOKUP_RATE_LIMIT", 10),
 		LookupRateWindow:    envDuration("LOOKUP_RATE_WINDOW", time.Minute),
 		LoginRateLimit:      envInt("LOGIN_RATE_LIMIT", 20),
+		RegisterRateLimit:   envInt("REGISTER_RATE_LIMIT", 20),
 	}
 }
 

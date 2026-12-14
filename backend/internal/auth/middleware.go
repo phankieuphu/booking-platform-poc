@@ -284,13 +284,13 @@ func (a *Authenticator) PropertyScope() gin.HandlerFunc {
 // LoadProperty reads the property context visible in the current transaction (nil if hidden).
 func LoadProperty(ctx context.Context, tx pgx.Tx, id uuid.UUID) (*Property, error) {
 	var p Property
-	var checkIn, checkOut, cutoff string
+	var checkIn, checkOut, cutoff, arrivalCutoff string
 	err := tx.QueryRow(ctx, `
 		SELECT id, tenant_id, name, slug, status, currency, timezone, hold_minutes, tax_rate_bps,
-		       to_char(check_in_time, 'HH24:MI'), to_char(check_out_time, 'HH24:MI'), to_char(no_show_cutoff_time, 'HH24:MI')
+		       to_char(check_in_time, 'HH24:MI'), to_char(check_out_time, 'HH24:MI'), to_char(no_show_cutoff_time, 'HH24:MI'), to_char(arrival_cutoff_time, 'HH24:MI')
 		FROM properties WHERE id = $1`, id).
 		Scan(&p.ID, &p.TenantID, &p.Name, &p.Slug, &p.Status, &p.Currency, &p.Timezone, &p.HoldMinutes, &p.TaxRateBps,
-			&checkIn, &checkOut, &cutoff)
+			&checkIn, &checkOut, &cutoff, &arrivalCutoff)
 	if db.IsNoRows(err) {
 		return nil, nil
 	}
@@ -303,6 +303,7 @@ func LoadProperty(ctx context.Context, tx pgx.Tx, id uuid.UUID) (*Property, erro
 	p.CheckInTime, _ = dates.ParseClock(checkIn)
 	p.CheckOutTime, _ = dates.ParseClock(checkOut)
 	p.NoShowCutoff, _ = dates.ParseClock(cutoff)
+	p.ArrivalCutoff, _ = dates.ParseClock(arrivalCutoff)
 	return &p, nil
 }
 

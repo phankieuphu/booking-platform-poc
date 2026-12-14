@@ -392,6 +392,10 @@ func (m *Module) createHold(c *gin.Context) error {
 	if err != nil {
 		return err
 	}
+	// Online same-day arrivals close at the property's local arrival cutoff.
+	if now := m.Clock.Now(); arrival.Equal(prop.BusinessDate(now)) && !now.Before(dates.LocalInstant(arrival, prop.ArrivalCutoff, prop.Location)) {
+		return httpx.Invalid(httpx.Field("arrival", "cutoff", "same-day online booking closed at the property's arrival cutoff; please contact the hotel"))
+	}
 	total := 0
 	for _, r := range in.RoomLines {
 		total += r.Quantity

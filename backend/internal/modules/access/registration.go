@@ -61,7 +61,7 @@ func Slugify(name string) string {
 }
 
 func (m *Module) register(c *gin.Context) error {
-	if !m.Cache.Allow(c.Request.Context(), "register:"+c.ClientIP(), 20, time.Hour) {
+	if !m.Cache.Allow(c.Request.Context(), "register:"+c.ClientIP(), m.Cfg.RegisterRateLimit, time.Hour) {
 		return httpx.NewError(http.StatusTooManyRequests, httpx.CodeRateLimited, "too many registrations, try again later")
 	}
 	var in registerInput

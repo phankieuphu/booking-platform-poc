@@ -137,7 +137,10 @@ type Env struct {
 var DefaultNow = time.Date(2026, 3, 2, 15, 0, 0, 0, time.UTC)
 
 // NewEnv provisions a migrated database and starts the API on an httptest server.
-func NewEnv(t testing.TB) *Env {
+func NewEnv(t testing.TB) *Env { return NewEnvWithRedis(t, os.Getenv("TEST_REDIS_URL"), nil) }
+
+// NewEnvWithRedis is NewEnv with an explicit Redis URL ("" disables Redis) and config overrides.
+func NewEnvWithRedis(t testing.TB, redisURL string, tweak func(*config.Config)) *Env {
 	t.Helper()
 	if os.Getenv("TEST_LOG") == "" {
 		slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})))
@@ -152,7 +155,7 @@ func NewEnv(t testing.TB) *Env {
 		t.Fatalf("open db: %v", err)
 	}
 	t.Cleanup(database.Close)
-	c, err := cache.New(os.Getenv("TEST_REDIS_URL"))
+	c, err := cache.New(redisURL)
 	if err != nil {
 		t.Fatalf("cache: %v", err)
 	}
@@ -160,7 +163,10 @@ func NewEnv(t testing.TB) *Env {
 	clk := clock.NewFixed(DefaultNow)
 	cfg := config.Load()
 	cfg.SessionTTL = 30 * 24 * time.Hour // tests move the clock across days
-	cfg.LookupRateLimit, cfg.LookupRateWindow, cfg.LoginRateLimit = 1000, time.Minute, 1000
+	cfg.LookupRateLimit, cfg.LookupRateWindow, cfg.LoginRateLimit, cfg.RegisterRateLimit = 1000, time.Minute, 1000, 100000
+	if tweak != nil {
+		tweak(&cfg)
+	}
 	deps := app.Deps{DB: database, Clock: clk, Cache: c, Cfg: cfg, Auth: &auth.Authenticator{DB: database, Clock: clk}}
 	payments := &billing.Payments{DB: database, Provider: &billing.Simulator{DB: database}, Clock: clk}
 	srv := httptest.NewServer(server.New(deps, payments))

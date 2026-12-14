@@ -39,7 +39,7 @@ func (m *Module) Routes(staff, prop *gin.RouterGroup) {
 	prop.PATCH("/rooms/:roomId", manage, h(m.patchRoom))
 	prop.DELETE("/rooms/:roomId", manage, h(func(c *gin.Context) error { return m.deleteRow(c, "rooms", "roomId", "room") }))
 	prop.POST("/rooms/:roomId/status", auth.Require(auth.PermRoomsStatusWrite), h(m.setRoomStatus))
-	prop.GET("/rooms/:roomId/history", read, h(m.roomHistory))
+	prop.GET("/rooms/:roomId/history", rooms, h(m.roomHistory))
 
 	prop.GET("/rate-plans", rooms, h(m.listRatePlans))
 	prop.POST("/rate-plans", manage, h(m.createRatePlan))
