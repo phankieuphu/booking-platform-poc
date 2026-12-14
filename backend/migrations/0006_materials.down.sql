@@ -1,0 +1,10 @@
+DROP TABLE IF EXISTS stock_thresholds;
+DROP TABLE IF EXISTS stock_movements;
+DROP TABLE IF EXISTS stock_balances;
+DROP TABLE IF EXISTS material_lots;
+DROP TABLE IF EXISTS storage_locations;
+DROP TABLE IF EXISTS departments;
+DROP TABLE IF EXISTS materials;
+DROP TABLE IF EXISTS suppliers;
+DROP TABLE IF EXISTS material_categories;
+DROP TABLE IF EXISTS units;

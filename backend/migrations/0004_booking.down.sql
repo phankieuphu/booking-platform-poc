@@ -1,0 +1,9 @@
+DROP FUNCTION IF EXISTS app_resolve_booking_reference(text);
+DROP TABLE IF EXISTS nightly_prices;
+DROP TABLE IF EXISTS room_allocations;
+DROP TABLE IF EXISTS reservation_lines;
+DROP TABLE IF EXISTS reservation_guests;
+DROP TABLE IF EXISTS reservations;
+DROP TABLE IF EXISTS holds;
+DROP TABLE IF EXISTS guest_preferences;
+DROP TABLE IF EXISTS guests;
