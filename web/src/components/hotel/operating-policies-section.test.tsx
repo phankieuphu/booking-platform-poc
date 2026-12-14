@@ -424,4 +424,87 @@ describe("OperatingPoliciesSection", () => {
     expect(screen.queryByRole("button", { name: /Create Policy Draft/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Enable Activation/i })).not.toBeInTheDocument();
   });
+
+  it("preserves character-by-character numeric typing in fee inputs and blocks invalid numeric saves", async () => {
+    const user = userEvent.setup();
+    let lastPatchedRules: PolicyRules | null = null;
+    let draftVersion: PolicyVersion = {
+      ...LEGACY_VERSION,
+      policyVersionId: "draft-typing",
+      versionNo: null,
+      status: "draft",
+      state: "draft",
+      isLegacy: false,
+      revision: 1,
+      effectiveFrom: null,
+      effectiveDate: null,
+      publishedAt: null,
+    };
+
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === "/api/v1/properties/prop-1/policies") {
+        return jsonResp({
+          propertyId: "prop-1",
+          timeZone: "America/New_York",
+          activation: { enabled: false, updatedAt: "2026-12-14T10:00:00Z", updatedBy: null },
+          appliesToNewBookings: LEGACY_VERSION,
+          current: LEGACY_VERSION,
+          scheduled: [],
+          draft: draftVersion,
+          legacyVersionId: LEGACY_VERSION.policyVersionId,
+          evaluatedAt: "2026-12-14T12:00:00Z",
+        });
+      }
+      if (url.startsWith("/api/v1/properties/prop-1/policies/history")) {
+        return jsonResp({ items: [], nextCursor: null });
+      }
+      if (url === "/api/v1/properties/prop-1/policies/drafts/draft-typing" && init?.method === "PATCH") {
+        const body = JSON.parse(String(init.body));
+        lastPatchedRules = body.rules;
+        draftVersion = { ...draftVersion, rules: body.rules, revision: draftVersion.revision + 1 };
+        return jsonResp(draftVersion);
+      }
+      return new Response("Not found", { status: 404 });
+    });
+
+    renderSection();
+
+    const taxInput = await screen.findByLabelText(/Tax rate \(%\)/i);
+    // Invalid tax rate shows inline validation and disables Save Draft
+    await user.clear(taxInput);
+    await user.type(taxInput, "150");
+    expect(screen.getByText(/Enter a valid percentage between 0 and 100/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Save Draft$/i })).toBeDisabled();
+
+    // Fix tax rate to 12.25%
+    await user.clear(taxInput);
+    await user.type(taxInput, "12.25");
+
+    // Enable cutoff and enter multi-digit decimal fixed fee and percent fee character by character
+    await user.click(screen.getByLabelText(/Apply a property-local cancellation cutoff/i));
+    await user.selectOptions(screen.getByLabelText(/Fee before cutoff/i), "percent_of_room_total");
+    const pctInput = screen.getByLabelText(/Percentage of room total \(%\)/i);
+    await user.clear(pctInput);
+    await user.type(pctInput, "12.05");
+    expect(pctInput).toHaveValue("12.05");
+
+    await user.selectOptions(screen.getByLabelText(/Fee at or after cutoff/i), "fixed");
+    const fixedInput = screen.getByLabelText(/Fixed fee \(USD\)/i);
+    await user.clear(fixedInput);
+    await user.type(fixedInput, "75.50");
+    expect(fixedInput).toHaveValue("75.50");
+
+    const saveBtn = screen.getByRole("button", { name: /^Save Draft$/i });
+    expect(saveBtn).toBeEnabled();
+    await user.click(saveBtn);
+
+    expect(await screen.findByText(/Draft saved \(revision 2\)/i)).toBeInTheDocument();
+    expect(lastPatchedRules).toMatchObject({
+      tax: { rateBps: 1225 },
+      cancellation: {
+        feeBeforeCutoff: { kind: "percent_of_room_total", bps: 1205 },
+        feeAfterCutoff: { kind: "fixed", amountMinor: 7550 },
+      },
+    });
+  });
 });

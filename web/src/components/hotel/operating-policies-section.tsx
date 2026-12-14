@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -127,6 +127,7 @@ interface FeeEditorProps {
   errorPrefix: string;
   fieldErrors: Record<string, string>;
   onChange: (next: PolicyFee) => void;
+  onValidityChange?: (valid: boolean) => void;
 }
 
 function FeeEditor({
@@ -138,6 +139,7 @@ function FeeEditor({
   errorPrefix,
   fieldErrors,
   onChange,
+  onValidityChange,
 }: FeeEditorProps) {
   const [pctText, setPctText] = useState(
     fee.bps !== undefined ? formatBpsToPercentInput(fee.bps) : "50",
@@ -148,18 +150,50 @@ function FeeEditor({
       : formatMinorToMajorInput(5000, currency),
   );
 
+  // Sync text from props only when the external value diverges from what the
+  // user has typed (e.g. server reload or switching fee kind), so typing
+  // multi-digit or decimal values like "75.50" or "12.05" is never overwritten.
   useEffect(() => {
     if (fee.kind === "percent_of_room_total" && fee.bps !== undefined) {
-      setPctText(formatBpsToPercentInput(fee.bps));
+      setPctText((prev) =>
+        parsePercentToBps(prev) === fee.bps
+          ? prev
+          : formatBpsToPercentInput(fee.bps!),
+      );
     }
     if (fee.kind === "fixed" && fee.amountMinor !== undefined) {
-      setFixedText(formatMinorToMajorInput(fee.amountMinor, currency));
+      setFixedText((prev) =>
+        parseMajorToMinor(prev, currency) === fee.amountMinor
+          ? prev
+          : formatMinorToMajorInput(fee.amountMinor!, currency),
+      );
     }
   }, [fee.kind, fee.bps, fee.amountMinor, currency]);
 
+  const parsedPctBps =
+    fee.kind === "percent_of_room_total" ? parsePercentToBps(pctText) : null;
+  const localPctError =
+    fee.kind === "percent_of_room_total" &&
+    (parsedPctBps === null || parsedPctBps < 1)
+      ? "Enter a percentage between 0.01 and 100."
+      : undefined;
+
+  const parsedFixedMinor =
+    fee.kind === "fixed" ? parseMajorToMinor(fixedText, currency) : null;
+  const localFixedError =
+    fee.kind === "fixed" &&
+    (parsedFixedMinor === null || parsedFixedMinor < 1)
+      ? "Enter a positive amount."
+      : undefined;
+
+  const isFeeInputValid = !localPctError && !localFixedError;
+  useEffect(() => {
+    onValidityChange?.(isFeeInputValid);
+  }, [isFeeInputValid, onValidityChange]);
+
   const kindError = fieldErrors[`${errorPrefix}.kind`];
-  const bpsError = fieldErrors[`${errorPrefix}.bps`];
-  const amtError = fieldErrors[`${errorPrefix}.amountMinor`];
+  const bpsError = localPctError ?? fieldErrors[`${errorPrefix}.bps`];
+  const amtError = localFixedError ?? fieldErrors[`${errorPrefix}.amountMinor`];
 
   return (
     <div className="space-y-3 rounded-md border border-border bg-secondary/20 p-3">
@@ -314,6 +348,26 @@ export function OperatingPoliciesSection({
   // Local editable draft state
   const [draftRules, setDraftRules] = useState<PolicyRules | null>(null);
   const [taxRateText, setTaxRateText] = useState("0");
+  const [feeValidity, setFeeValidity] = useState({
+    cancelBefore: true,
+    cancelAfter: true,
+    noShow: true,
+  });
+  const handleCancelBeforeValidity = useCallback((valid: boolean) => {
+    setFeeValidity((prev) =>
+      prev.cancelBefore === valid ? prev : { ...prev, cancelBefore: valid },
+    );
+  }, []);
+  const handleCancelAfterValidity = useCallback((valid: boolean) => {
+    setFeeValidity((prev) =>
+      prev.cancelAfter === valid ? prev : { ...prev, cancelAfter: valid },
+    );
+  }, []);
+  const handleNoShowValidity = useCallback((valid: boolean) => {
+    setFeeValidity((prev) =>
+      prev.noShow === valid ? prev : { ...prev, noShow: valid },
+    );
+  }, []);
   const [loadedDraftId, setLoadedDraftId] = useState<UUID | null>(null);
   const [loadedRevision, setLoadedRevision] = useState<number>(1);
   const [isDirty, setIsDirty] = useState(false);
@@ -426,7 +480,7 @@ export function OperatingPoliciesSection({
     }
 
     const isNewDraft = loadedDraftId !== serverDraft.policyVersionId;
-    if (isNewDraft || (!isDirty && loadedRevision !== serverDraft.revision)) {
+    if (isNewDraft || (!isDirty && serverDraft.revision > loadedRevision)) {
       setDraftRules(cloneRules(serverDraft.rules));
       setTaxRateText(formatBpsToPercentInput(serverDraft.rules.tax.rateBps));
       setLoadedDraftId(serverDraft.policyVersionId);
@@ -487,6 +541,10 @@ export function OperatingPoliciesSection({
       });
     },
     onSuccess: async (updated) => {
+      queryClient.setQueryData<PolicyOverview | undefined>(
+        queryKeys.property.policiesOverview(tenantId, propertyId),
+        (prev) => (prev ? { ...prev, draft: updated } : prev),
+      );
       setDraftRules(cloneRules(updated.rules));
       setTaxRateText(formatBpsToPercentInput(updated.rules.tax.rateBps));
       setLoadedRevision(updated.revision);
@@ -553,6 +611,10 @@ export function OperatingPoliciesSection({
             revision: loadedRevision,
             rules: draftRules,
           },
+        );
+        queryClient.setQueryData<PolicyOverview | undefined>(
+          queryKeys.property.policiesOverview(tenantId, propertyId),
+          (prev) => (prev ? { ...prev, draft: saved } : prev),
         );
         setLoadedRevision(saved.revision);
         setIsDirty(false);
@@ -754,6 +816,16 @@ export function OperatingPoliciesSection({
   const draftFieldErrors = isApiError(saveDraftMutation.error)
     ? saveDraftMutation.error.fieldErrors
     : {};
+  const localTaxRateError =
+    draftRules && parsePercentToBps(taxRateText) === null
+      ? "Enter a valid percentage between 0 and 100 (up to 2 decimals)."
+      : undefined;
+  const hasInvalidDraftNumericInputs = Boolean(
+    localTaxRateError ||
+      !feeValidity.cancelBefore ||
+      (draftRules?.cancellation.cutoff && !feeValidity.cancelAfter) ||
+      !feeValidity.noShow,
+  );
   const publishFieldErrors = isApiError(publishMutation.error)
     ? publishMutation.error.fieldErrors
     : {};
@@ -1243,16 +1315,20 @@ export function OperatingPoliciesSection({
                       id="pol-tax-rate"
                       label="Tax rate (%)"
                       hint="0% to 100%, up to 2 decimal places (basis points)"
-                      error={draftFieldErrors["rules.tax.rateBps"]}
+                      error={localTaxRateError ?? draftFieldErrors["rules.tax.rateBps"]}
                     >
                       <Input
                         id="pol-tax-rate"
                         disabled={!canWrite}
                         inputMode="decimal"
                         value={taxRateText}
-                        hasError={Boolean(draftFieldErrors["rules.tax.rateBps"])}
+                        hasError={Boolean(
+                          localTaxRateError ?? draftFieldErrors["rules.tax.rateBps"],
+                        )}
                         onChange={(e) => {
                           setTaxRateText(e.target.value);
+                          setIsDirty(true);
+                          setNotice(null);
                           const bps = parsePercentToBps(e.target.value);
                           if (bps !== null) {
                             updateLocalRules((prev) => ({
@@ -1391,6 +1467,7 @@ export function OperatingPoliciesSection({
                     disabled={!canWrite}
                     errorPrefix="rules.cancellation.feeBeforeCutoff"
                     fieldErrors={draftFieldErrors}
+                    onValidityChange={handleCancelBeforeValidity}
                     onChange={(feeBeforeCutoff) =>
                       updateLocalRules((prev) => ({
                         ...prev,
@@ -1408,6 +1485,7 @@ export function OperatingPoliciesSection({
                       disabled={!canWrite}
                       errorPrefix="rules.cancellation.feeAfterCutoff"
                       fieldErrors={draftFieldErrors}
+                      onValidityChange={handleCancelAfterValidity}
                       onChange={(feeAfterCutoff) =>
                         updateLocalRules((prev) => ({
                           ...prev,
@@ -1458,6 +1536,7 @@ export function OperatingPoliciesSection({
                     disabled={!canWrite}
                     errorPrefix="rules.noShow.fee"
                     fieldErrors={draftFieldErrors}
+                    onValidityChange={handleNoShowValidity}
                     onChange={(fee) =>
                       updateLocalRules((prev) => ({
                         ...prev,
@@ -1544,7 +1623,10 @@ export function OperatingPoliciesSection({
                     <div className="flex flex-wrap gap-2">
                       <Button
                         type="submit"
-                        disabled={saveDraftMutation.isPending}
+                        disabled={
+                          saveDraftMutation.isPending ||
+                          hasInvalidDraftNumericInputs
+                        }
                       >
                         <Save className="h-4 w-4" aria-hidden="true" />
                         {saveDraftMutation.isPending
@@ -1679,7 +1761,10 @@ export function OperatingPoliciesSection({
                       <Button
                         type="submit"
                         variant="secondary"
-                        disabled={previewMutation.isPending}
+                        disabled={
+                          previewMutation.isPending ||
+                          (isDirty && hasInvalidDraftNumericInputs)
+                        }
                       >
                         <Play className="h-3.5 w-3.5" aria-hidden="true" />
                         {previewMutation.isPending
@@ -2138,6 +2223,8 @@ export function OperatingPoliciesSection({
                 disabled={
                   isDirty ||
                   !publishReason.trim() ||
+                  (effectiveMode === "date" && !publishEffectiveDate) ||
+                  (effectiveMode === "instant" && !publishEffectiveFrom.trim()) ||
                   publishMutation.isPending
                 }
               >

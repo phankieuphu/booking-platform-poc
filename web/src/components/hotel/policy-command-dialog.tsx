@@ -111,14 +111,9 @@ export function PolicyCommandDialog({
     }
   }, [open, action]);
 
-  // Seed default override fee input when assessment loads
-  useEffect(() => {
-    if (assessment && assessment.fee.amount.amountMinor > 0) {
-      setOverrideFeeMajor(
-        formatMinorToMajorInput(0, assessment.fee.amount.currency),
-      );
-    }
-  }, [assessment]);
+  // Note: overrideFeeMajor stays empty by default so cutoff-only overrides
+  // (e.g. early no-show) keep the full policy fee unless staff explicitly
+  // enters a reduced amount or clicks "Waive fee (0)".
 
   const submitMutation = useMutation({
     mutationFn: async () => {
@@ -126,14 +121,22 @@ export function PolicyCommandDialog({
         throw new Error("Policy assessment has not loaded yet");
       }
 
+      const isCancelCutoffOverride =
+        action === "cancel" && useOverride && ignoreCutoff;
+
       const payload: PolicyCommandRequest = {
         reason: reason.trim(),
-        expectedFeeMinor: assessment.fee.amount.amountMinor,
+        // When ignoring a cancellation cutoff, the backend re-evaluates the
+        // before-cutoff fee before checking expectedFeeMinor, so sending the
+        // after-cutoff assessment amount would always trigger 409 POLICY_FEE_CHANGED.
+        ...(isCancelCutoffOverride
+          ? {}
+          : { expectedFeeMinor: assessment.fee.amount.amountMinor }),
       };
 
       if (useOverride) {
         let feeAmountMinor: number | undefined;
-        if (assessment.override.feeReducible) {
+        if (assessment.override.feeReducible && !isCancelCutoffOverride) {
           if (assessment.fee.method === "retained_nights") {
             if (waiveRetainedNight) {
               feeAmountMinor = 0;
@@ -188,6 +191,9 @@ export function PolicyCommandDialog({
       ? submitApiError.problem.currentFeeMinor
       : null;
 
+  const isCancel = action === "cancel";
+  const isCancelCutoffOverride = isCancel && useOverride && ignoreCutoff;
+
   // Validate client-side override fee bounds when applicable
   let overrideFeeError: string | undefined =
     fieldErrors["override.feeAmountMinor"];
@@ -195,6 +201,7 @@ export function PolicyCommandDialog({
   if (
     assessment &&
     useOverride &&
+    !isCancelCutoffOverride &&
     assessment.override.feeReducible &&
     assessment.fee.method !== "retained_nights" &&
     overrideFeeMajor.trim() !== ""
@@ -236,7 +243,6 @@ export function PolicyCommandDialog({
     !overrideFeeError &&
     !submitMutation.isPending;
 
-  const isCancel = action === "cancel";
   const canShowOverrideControls = Boolean(
     assessment &&
       assessment.override.permitted &&
@@ -567,7 +573,12 @@ export function PolicyCommandDialog({
                     )}
 
                     {assessment.override.feeReducible &&
-                      (assessment.fee.method === "retained_nights" ? (
+                      (isCancelCutoffOverride ? (
+                        <p className="text-xs text-muted-foreground">
+                          Ignoring the cancellation cutoff applies the policy&apos;s
+                          before-cutoff cancellation fee automatically.
+                        </p>
+                      ) : assessment.fee.method === "retained_nights" ? (
                         <label className="flex items-center gap-2 text-sm">
                           <input
                             id="pol-ovr-waive-night"
@@ -586,7 +597,7 @@ export function PolicyCommandDialog({
                             <FormField
                               id="pol-ovr-fee"
                               label={`Override fee (${assessment.fee.amount.currency})`}
-                              hint={`Must be between 0 and ${formatMoney(assessment.fee.amount)}`}
+                              hint={`Leave blank to keep ${formatMoney(assessment.fee.amount)}, or enter 0 to ${formatMoney(assessment.fee.amount)}`}
                               error={overrideFeeError}
                               className="flex-1"
                             >
@@ -594,6 +605,7 @@ export function PolicyCommandDialog({
                                 id="pol-ovr-fee"
                                 inputMode="decimal"
                                 value={overrideFeeMajor}
+                                placeholder="Leave blank to keep policy fee"
                                 hasError={Boolean(overrideFeeError)}
                                 onChange={(e) =>
                                   setOverrideFeeMajor(e.target.value)

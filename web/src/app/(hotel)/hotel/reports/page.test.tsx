@@ -17,6 +17,8 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(searchParamsStr),
 }));
 
+let mockPermissions = ["reports.read", "reports.financial"];
+
 vi.mock("@/lib/auth/session-context", () => ({
   useSession: () => ({
     session: {
@@ -27,7 +29,7 @@ vi.mock("@/lib/auth/session-context", () => ({
       tenantName: "Harbor Hotels",
       isPlatformAdmin: false,
       roleNames: ["Accountant"],
-      permissions: ["reports.read", "reports.financial"],
+      permissions: mockPermissions,
       assignedProperties: [
         {
           propertyId: "prop-1",
@@ -59,6 +61,7 @@ describe("HotelReportsPage date basis and KPI definitions", () => {
 
   beforeEach(() => {
     vi.stubGlobal("fetch", fetchMock);
+    mockPermissions = ["reports.read", "reports.financial"];
     searchParamsStr = "from=2026-12-01&end=2026-12-10&granularity=daily&calculation=legacy";
     replaceMock.mockClear();
   });
@@ -157,5 +160,65 @@ describe("HotelReportsPage date basis and KPI definitions", () => {
       expect.stringContaining("calculation=stay_night"),
       expect.anything(),
     );
+  });
+
+  it("explains omitted financial metrics when caller lacks reports.financial", async () => {
+    mockPermissions = ["reports.read"];
+    fetchMock.mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          propertyId: "prop-1",
+          propertyName: "Harbor Grand",
+          currency: "USD",
+          timeZone: "America/New_York",
+          from: "2026-12-01",
+          to: "2026-12-09",
+          end: "2026-12-10",
+          granularity: "daily",
+          calculation: {
+            basis: "legacy",
+            version: "legacy-v1",
+            status: "approved_baseline",
+            dateBasis: "posting_business_date",
+            range: {
+              from: "2026-12-01",
+              toInclusive: "2026-12-09",
+              endExclusive: "2026-12-10",
+              requestedWith: "end",
+            },
+            definitions: {},
+          },
+          totals: {
+            occupiedRoomNights: 4,
+            sellableRoomNights: 10,
+            outOfServiceRoomNights: 0,
+            occupancyRate: 0.4,
+            lodgingRevenue: null,
+            feesTotal: null,
+            taxTotal: null,
+            paymentsCollected: null,
+            cashRefunds: null,
+            adr: null,
+            revpar: null,
+          },
+          periods: [],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <HotelReportsPage />
+      </QueryClientProvider>,
+    );
+
+    expect(
+      await screen.findByTestId("report-financial-permission-note"),
+    ).toHaveTextContent(/reports\.financial/i);
+    expect(screen.getByText(/40\.0%/)).toBeInTheDocument();
   });
 });

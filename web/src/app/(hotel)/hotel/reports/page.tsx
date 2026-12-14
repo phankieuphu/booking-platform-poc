@@ -4,6 +4,7 @@ import React, { Suspense } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Info } from "lucide-react";
 import { api } from "@/lib/api/client";
+import { hasPermission, PERMISSIONS } from "@/lib/api/permissions";
 import { queryKeys } from "@/lib/api/query-keys";
 import {
   addBusinessDays,
@@ -133,6 +134,7 @@ function HotelReportsContent() {
   const report = reportQuery.data;
   const calc = report?.calculation;
   const isStayNight = (calc?.basis ?? calculation) === "stay_night";
+  const hasFinancialAccess = hasPermission(session, PERMISSIONS.REPORTS_FINANCIAL);
   const definitionEntries = calc?.definitions
     ? Object.entries(calc.definitions)
     : [];
@@ -295,6 +297,19 @@ function HotelReportsContent() {
         <EmptyState title="No report data returned for this date range" />
       ) : (
         <>
+          {!hasFinancialAccess && (
+            <div
+              role="note"
+              data-testid="report-financial-permission-note"
+              className="rounded-lg border border-border bg-secondary/40 px-4 py-3 text-xs text-muted-foreground"
+            >
+              <strong>Occupancy-only view:</strong> Financial figures (lodging
+              revenue, ADR, RevPAR, fees, taxes, payments, and refunds) are
+              hidden because your role does not include{" "}
+              <span className="font-mono">reports.financial</span>.
+            </div>
+          )}
+
           {calc?.status === "preview_pending_signoff" && (
             <div
               role="note"

@@ -149,13 +149,45 @@ test.describe("configurable hotel operating policies", () => {
     await page.goto(`/hotel/reservations/${oldBooking.reservationId}`);
     await expect(page.getByTestId("agreed-terms-summary")).toContainText("Legacy Baseline");
 
-    // 6. Staff cancellation assessment shows cutoff, fee, rooms released, and override controls for Owner
+    // 6. Staff cancellation assessment on legacy booking shows rooms released and $0 fee
     await page.getByRole("button", { name: "Cancel Stay" }).click();
     const cancelDlg = page.getByRole("dialog");
     await expect(cancelDlg.getByTestId("policy-assessment-summary")).toBeVisible();
     await expect(cancelDlg.getByTestId("policy-rooms-released")).toContainText("Room #");
     await cancelDlg.getByLabel(/Cancellation reason/i).fill("E2E verified assessment");
     await cancelDlg.getByRole("button", { name: /Confirm Cancellation/i }).click();
+    await expect(page.getByText(/cancelled/i).first()).toBeVisible();
+
+    // 6b. Staff with override permission (Owner) cancels a late v2 booking with an audited fee waiver
+    const arrivalLate = localDate(prop.timeZone, 1);
+    const departureLate = localDate(prop.timeZone, 3);
+    const lateBooking = await api.ok<{ reservationId: string }>(
+      "POST",
+      `/properties/${prop.propertyId}/reservations`,
+      {
+        source: "phone",
+        arrival: arrivalLate,
+        departure: departureLate,
+        adults: 2,
+        primaryGuest: {
+          firstName: "Override",
+          lastName: `Guest${suffix}`,
+          email: `override.${suffix}@example.com`,
+        },
+        roomLines: [{ roomTypeId: rt.roomTypeId, quantity: 1 }],
+      },
+    );
+    await page.goto(`/hotel/reservations/${lateBooking.reservationId}`);
+    await expect(page.getByTestId("agreed-terms-summary")).toContainText("v2");
+    await page.getByRole("button", { name: "Cancel Stay" }).click();
+    const ovrDlg = page.getByRole("dialog");
+    await expect(ovrDlg.getByTestId("policy-assessment-summary")).toContainText("$75.00");
+    await expect(ovrDlg.getByTestId("policy-override-section")).toBeVisible();
+    await ovrDlg.getByLabel(/Apply permitted policy override/i).check();
+    await ovrDlg.getByRole("button", { name: /Waive fee \(0\)/i }).click();
+    await ovrDlg.getByLabel(/Override reason/i).fill("E2E manager goodwill waiver");
+    await ovrDlg.getByLabel(/Cancellation reason/i).fill("Guest emergency cancellation");
+    await ovrDlg.getByRole("button", { name: /Confirm Cancellation/i }).click();
     await expect(page.getByText(/cancelled/i).first()).toBeVisible();
 
     // 7. Receptionist (without reservations.policy_override) does not see override controls on a blocked no-show
@@ -178,14 +210,19 @@ test.describe("configurable hotel operating policies", () => {
     }
     await recCtx.close();
 
-    // 8. Finance user reconciles report date basis, half-open range, calculation version, and KPI definitions
-    await page.goto("/hotel/reports");
-    const defs = page.getByTestId("report-definitions-panel");
+    // 8. Finance user (Accountant) reconciles report date basis, half-open range, calculation version, and KPI definitions
+    const finCtx = await browser.newContext();
+    const finPage = await finCtx.newPage();
+    await signInUi(finPage, "accounts@harbor.test");
+    await useProperty(finPage, grand.propertyId);
+    await finPage.goto("/hotel/reports");
+    const defs = finPage.getByTestId("report-definitions-panel");
     await expect(defs).toBeVisible();
     await expect(defs).toContainText("legacy-v1");
     await expect(defs).toContainText("Posting business date");
-    await page.getByLabel(/Calculation basis/i).selectOption("stay_night");
+    await finPage.getByLabel(/Calculation basis/i).selectOption("stay_night");
     await expect(defs).toContainText("stay-night-v1");
     await expect(defs).toContainText("Realized stay night");
+    await finCtx.close();
   });
 });

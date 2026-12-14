@@ -246,4 +246,97 @@ describe("PolicyCommandDialog", () => {
       expect(screen.getByTestId("policy-assessment-summary")).toHaveTextContent("$220.00");
     });
   });
+
+  it("keeps the policy fee intact when overriding only the no-show cutoff", async () => {
+    const user = userEvent.setup();
+    const onCompleted = vi.fn();
+    let submittedPayload: Record<string, unknown> | null = null;
+
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === "/api/v1/properties/prop-1/reservations/res-1/policy-assessment?action=no_show") {
+        return jsonResp({
+          ...BASE_ASSESSMENT,
+          action: "no_show",
+          allowed: false,
+          blockedBy: {
+            code: "BUSINESS_DATE_RULE",
+            detail: "no-show is only allowed after 20:00 property-local time on arrival date",
+          },
+          fee: {
+            kind: "fixed",
+            method: "fee_charge",
+            amount: { amountMinor: 5000, currency: "USD" },
+          },
+          override: {
+            permitted: true,
+            cutoffOverridable: true,
+            feeReducible: true,
+          },
+        });
+      }
+      if (url === "/api/v1/properties/prop-1/reservations/res-1/no-show" && init?.method === "POST") {
+        submittedPayload = JSON.parse(String(init.body));
+        return jsonResp({ reservationId: "res-1", status: "no_show" });
+      }
+      return new Response("Not found", { status: 404 });
+    });
+
+    renderDialog({ action: "no_show", onCompleted });
+
+    expect(await screen.findByTestId("policy-assessment-blocked")).toBeInTheDocument();
+    await user.click(screen.getByLabelText(/Apply permitted policy override/i));
+    await user.click(screen.getByLabelText(/Override no-show cutoff/i));
+    await user.type(screen.getByLabelText(/Override reason/i), "Guest confirmed non-arrival by phone");
+    await user.type(screen.getByLabelText(/No-show reason/i), "Early no-show release");
+    await user.click(screen.getByRole("button", { name: /Confirm No-Show/i }));
+
+    await waitFor(() => {
+      expect(onCompleted).toHaveBeenCalledTimes(1);
+    });
+    expect(submittedPayload).toEqual({
+      reason: "Early no-show release",
+      expectedFeeMinor: 5000,
+      override: {
+        ignoreCutoff: true,
+        reason: "Guest confirmed non-arrival by phone",
+      },
+    });
+  });
+
+  it("omits expectedFeeMinor when ignoring a late cancellation cutoff", async () => {
+    const user = userEvent.setup();
+    const onCompleted = vi.fn();
+    let submittedPayload: Record<string, unknown> | null = null;
+
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === "/api/v1/properties/prop-1/reservations/res-1/policy-assessment?action=cancel") {
+        return jsonResp(BASE_ASSESSMENT);
+      }
+      if (url === "/api/v1/properties/prop-1/reservations/res-1/cancel" && init?.method === "POST") {
+        submittedPayload = JSON.parse(String(init.body));
+        return jsonResp({ reservationId: "res-1", status: "cancelled" });
+      }
+      return new Response("Not found", { status: 404 });
+    });
+
+    renderDialog({ action: "cancel", onCompleted });
+
+    expect(await screen.findByTestId("policy-assessment-summary")).toHaveTextContent("$150.00");
+    await user.click(screen.getByLabelText(/Apply permitted policy override/i));
+    await user.click(screen.getByLabelText(/Ignore cutoff/i));
+    await user.type(screen.getByLabelText(/Override reason/i), "Flight delay grace window");
+    await user.type(screen.getByLabelText(/Cancellation reason/i), "Guest cancelled after cutoff");
+    await user.click(screen.getByRole("button", { name: /Confirm Cancellation/i }));
+
+    await waitFor(() => {
+      expect(onCompleted).toHaveBeenCalledTimes(1);
+    });
+    expect(submittedPayload).toEqual({
+      reason: "Guest cancelled after cutoff",
+      override: {
+        ignoreCutoff: true,
+        reason: "Flight delay grace window",
+      },
+    });
+  });
 });
