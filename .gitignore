@@ -1,0 +1,17 @@
+# Secrets and local env
+.env
+.env.*
+!.env.example
+
+# Dependencies and build output
+node_modules/
+.next/
+dist/
+build/
+bin/
+coverage/
+
+# OS and editor files
+.DS_Store
+.idea/
+.vscode/
