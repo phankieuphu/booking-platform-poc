@@ -24,6 +24,7 @@ CREATE TABLE suppliers (
   name           text NOT NULL CHECK (length(name) BETWEEN 1 AND 120),
   contact_email  text,
   contact_phone  text,
+  lead_time_days integer CHECK (lead_time_days BETWEEN 0 AND 365),
   notes          text NOT NULL DEFAULT '',
   is_active      boolean NOT NULL DEFAULT true,
   created_at     timestamptz NOT NULL DEFAULT now(),
@@ -54,9 +55,10 @@ CREATE TABLE departments (
   tenant_id    uuid NOT NULL,
   property_id  uuid NOT NULL,
   id           uuid PRIMARY KEY,
+  code         text NOT NULL CHECK (code ~ '^[A-Z0-9][A-Z0-9_-]{0,15}$'),
   name         text NOT NULL CHECK (length(name) BETWEEN 1 AND 80),
   UNIQUE (tenant_id, property_id, id),
-  UNIQUE (property_id, name),
+  UNIQUE (property_id, code),
   FOREIGN KEY (tenant_id, property_id) REFERENCES properties(tenant_id, id)
 );
 

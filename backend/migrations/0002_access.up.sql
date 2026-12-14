@@ -10,6 +10,7 @@ CREATE TABLE platform_settings (
 CREATE TABLE tenants (
   id          uuid PRIMARY KEY,
   name        text NOT NULL CHECK (length(name) BETWEEN 1 AND 200),
+  legal_name  text NOT NULL DEFAULT '',
   slug        text NOT NULL UNIQUE CHECK (slug ~ '^[a-z0-9][a-z0-9-]{1,62}$'),
   status      text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended')),
   branding    jsonb NOT NULL DEFAULT '{}'::jsonb,
@@ -58,14 +59,23 @@ CREATE TABLE memberships (
   tenant_id    uuid NOT NULL REFERENCES tenants(id),
   id           uuid PRIMARY KEY,
   identity_id  uuid NOT NULL REFERENCES identities(id),
-  role_id      uuid NOT NULL,
   status       text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
   created_at   timestamptz NOT NULL DEFAULT now(),
   UNIQUE (tenant_id, id),
-  UNIQUE (tenant_id, identity_id),
-  FOREIGN KEY (tenant_id, role_id) REFERENCES roles(tenant_id, id)
+  UNIQUE (tenant_id, identity_id)
 );
 CREATE INDEX memberships_identity_idx ON memberships (identity_id);
+
+-- A member's effective permissions are the union of its roles' permissions.
+CREATE TABLE membership_roles (
+  tenant_id      uuid NOT NULL,
+  membership_id  uuid NOT NULL,
+  role_id        uuid NOT NULL,
+  PRIMARY KEY (membership_id, role_id),
+  FOREIGN KEY (tenant_id, membership_id) REFERENCES memberships(tenant_id, id) ON DELETE CASCADE,
+  FOREIGN KEY (tenant_id, role_id) REFERENCES roles(tenant_id, id)
+);
+CREATE INDEX membership_roles_role_idx ON membership_roles (tenant_id, role_id);
 
 CREATE TABLE sessions (
   id            uuid PRIMARY KEY,
@@ -98,30 +108,29 @@ CREATE INDEX audit_events_time_idx ON audit_events (occurred_at DESC, id DESC);
 
 -- Reference permission catalogue. Roles are bundles of these codes; code checks permissions, never role names.
 INSERT INTO permissions (code, description) VALUES
-  ('tenant.manage',          'Edit tenant branding and business settings'),
-  ('staff.manage',           'Invite staff, change roles, and assign properties'),
-  ('roles.manage',           'Create and edit roles'),
-  ('properties.all',         'Access every property in the tenant without an explicit assignment'),
-  ('properties.create',      'Create properties'),
-  ('property.manage',        'Configure property details, buildings, rooms, room types, and rates'),
-  ('rooms.status',           'Update operational room status and room blocks'),
-  ('reservations.read',      'View reservations, calendars, and availability'),
-  ('reservations.write',     'Create, change, and cancel reservations'),
-  ('stays.operate',          'Check in, transfer, check out, and mark no-shows'),
-  ('discounts.apply',        'Apply discounts to reservations'),
-  ('guests.read',            'View guest profiles'),
-  ('guests.write',           'Create and edit guest profiles'),
-  ('inventory.read',         'View materials, stock, and alerts'),
-  ('inventory.write',        'Record stock movements'),
-  ('inventory.manage',       'Manage materials, suppliers, locations, departments, and thresholds'),
-  ('billing.read',           'View folios, invoices, payments, and receipts'),
-  ('billing.charge',         'Post charges and credits to folios'),
-  ('payments.collect',       'Record payments against folios'),
-  ('refunds.issue',          'Refund captured payments'),
-  ('invoices.issue',         'Issue invoices'),
-  ('reports.read',           'View operational dashboards and occupancy reports'),
-  ('reports.financial',      'View financial reports'),
-  ('audit.read',             'View tenant audit history');
+  ('tenant.settings.read',  'View tenant branding and business settings'),
+  ('tenant.settings.write', 'Edit tenant branding and business settings'),
+  ('staff.read',            'View staff, roles, and property assignments'),
+  ('staff.write',           'Create staff, edit roles, and assign properties'),
+  ('properties.all',        'Access every property in the tenant without an explicit assignment'),
+  ('property.write',        'Create properties and edit property settings'),
+  ('rooms.read',            'View buildings, floors, room types, rooms, and rates'),
+  ('rooms.write',           'Configure buildings, floors, room types, rooms, rate plans, and seasonal rules'),
+  ('rooms.status.write',    'Update operational room status, maintenance, and out-of-service blocks'),
+  ('reservations.read',     'View reservations, calendars, and availability'),
+  ('reservations.write',    'Create, change, and cancel reservations'),
+  ('reservations.checkin',  'Check in, transfer, check out, and mark no-shows'),
+  ('discounts.apply',       'Apply discounts to reservations'),
+  ('guests.read',           'View guest profiles'),
+  ('guests.write',          'Create and edit guest profiles'),
+  ('inventory.read',        'View materials, stock, and alerts'),
+  ('inventory.write',       'Manage materials, suppliers, locations, departments, and record stock movements'),
+  ('billing.read',          'View folios, invoices, payments, and receipts'),
+  ('billing.collect',       'Post charges and credits, record payments, and issue invoices'),
+  ('billing.refund',        'Refund captured payments'),
+  ('reports.read',          'View operational dashboards and occupancy reports'),
+  ('reports.financial',     'View revenue, ADR, RevPAR, and payment reports'),
+  ('audit.read',            'View tenant audit history');
 
 -- Row-level security.
 ALTER TABLE tenants ENABLE ROW LEVEL SECURITY;
@@ -136,6 +145,7 @@ CREATE POLICY platform_read ON tenants FOR SELECT TO hotel_platform USING (true)
 
 SELECT app_enable_tenant_rls('roles');
 SELECT app_enable_tenant_rls('role_permissions');
+SELECT app_enable_tenant_rls('membership_roles');
 
 ALTER TABLE memberships ENABLE ROW LEVEL SECURITY;
 -- An identity may list its own memberships across tenants (tenant picker); everything else is tenant-scoped.
@@ -157,7 +167,8 @@ CREATE POLICY platform_insert ON audit_events FOR INSERT TO hotel_platform WITH 
 GRANT SELECT ON platform_settings, permissions TO hotel_app;
 GRANT SELECT, INSERT, UPDATE ON platform_settings TO hotel_platform;
 GRANT SELECT, INSERT, UPDATE ON tenants, identities, sessions TO hotel_app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON roles, role_permissions, memberships TO hotel_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON roles, role_permissions, memberships, membership_roles TO hotel_app;
 GRANT SELECT, INSERT ON audit_events TO hotel_app, hotel_platform;
 GRANT SELECT ON tenants, memberships, identities, permissions TO hotel_platform;
+-- Platform staff counts read memberships only; roles stay private to the tenant.
 GRANT SELECT, UPDATE ON sessions TO hotel_platform;

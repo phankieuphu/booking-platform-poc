@@ -490,7 +490,7 @@ func (m *Module) createBooking(c *gin.Context) error {
 			return err
 		}
 		if holdStatus == "consumed" {
-			return httpx.Conflict("hold_consumed", "this hold was already used for a booking")
+			return httpx.Conflict("HOLD_CONSUMED", "this hold was already used for a booking")
 		}
 		if holdStatus != "active" || !now.Before(expiresAt) {
 			return httpx.Conflict(httpx.CodeHoldExpired, "the hold has expired; check availability again").With("expiredAt", expiresAt)
@@ -524,7 +524,7 @@ func (m *Module) createBooking(c *gin.Context) error {
 				amount, purpose = max(money.ApplyBps(q.Totals.Grand, depositBps), 1), "deposit"
 			}
 			id, err := m.Payments.RequestCapture(ctx, tx, billing.CaptureRequest{TenantID: scope.TenantID, PropertyID: prop.ID,
-				FolioID: created.FolioID, AmountMinor: amount, Currency: prop.Currency, Method: billing.MethodCard, Purpose: purpose,
+				FolioID: created.FolioID, AmountMinor: amount, Currency: prop.Currency, Method: billing.MethodSimulated, Purpose: purpose,
 				Token: in.Payment.SimulatorToken, BusinessDate: prop.BusinessDate(now)})
 			if err != nil {
 				return err

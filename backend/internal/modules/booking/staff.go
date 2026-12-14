@@ -348,7 +348,7 @@ func (m *Module) patchReservation(c *gin.Context) error {
 			return err
 		}
 		if in.Version != nil && *in.Version != version {
-			return httpx.Conflict("version_conflict", "the reservation was changed by someone else; reload and retry").With("currentVersion", version)
+			return httpx.Conflict("VERSION_CONFLICT", "the reservation was changed by someone else; reload and retry").With("currentVersion", version)
 		}
 		if in.PrimaryGuestID != nil {
 			tag, err := tx.Exec(ctx, `UPDATE reservation_guests SET is_primary = (guest_id = $2) WHERE reservation_id = $1`, id, *in.PrimaryGuestID)

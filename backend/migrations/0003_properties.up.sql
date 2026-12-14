@@ -10,12 +10,13 @@ CREATE TABLE properties (
   timezone             text NOT NULL,
   currency             char(3) NOT NULL CHECK (currency ~ '^[A-Z]{3}$'),
   description          text NOT NULL DEFAULT '',
-  address              jsonb NOT NULL DEFAULT '{}'::jsonb,
+  address              text NOT NULL DEFAULT '',
   contact_email        text,
   contact_phone        text,
   amenities            text[] NOT NULL DEFAULT '{}',
   check_in_time        time NOT NULL DEFAULT '15:00',
   check_out_time       time NOT NULL DEFAULT '11:00',
+  arrival_cutoff_time  time NOT NULL DEFAULT '22:00',
   no_show_cutoff_time  time NOT NULL DEFAULT '23:00',
   hold_minutes         integer NOT NULL DEFAULT 10 CHECK (hold_minutes BETWEEN 1 AND 60),
   tax_rate_bps         integer NOT NULL DEFAULT 0 CHECK (tax_rate_bps BETWEEN 0 AND 10000),
@@ -41,10 +42,11 @@ CREATE TABLE buildings (
   tenant_id    uuid NOT NULL,
   property_id  uuid NOT NULL,
   id           uuid PRIMARY KEY,
+  code         text NOT NULL CHECK (code ~ '^[A-Z0-9][A-Z0-9_-]{0,15}$'),
   name         text NOT NULL CHECK (length(name) BETWEEN 1 AND 120),
   created_at   timestamptz NOT NULL DEFAULT now(),
   UNIQUE (tenant_id, property_id, id),
-  UNIQUE (property_id, name),
+  UNIQUE (property_id, code),
   FOREIGN KEY (tenant_id, property_id) REFERENCES properties(tenant_id, id)
 );
 
@@ -85,6 +87,7 @@ CREATE TABLE rooms (
   property_id          uuid NOT NULL,
   id                   uuid PRIMARY KEY,
   room_type_id         uuid NOT NULL,
+  building_id          uuid,
   floor_id             uuid,
   number               text NOT NULL CHECK (length(number) BETWEEN 1 AND 20),
   housekeeping_status  text NOT NULL DEFAULT 'clean'
@@ -95,6 +98,7 @@ CREATE TABLE rooms (
   UNIQUE (tenant_id, property_id, id),
   UNIQUE (property_id, number),
   FOREIGN KEY (tenant_id, property_id, room_type_id) REFERENCES room_types(tenant_id, property_id, id),
+  FOREIGN KEY (tenant_id, property_id, building_id) REFERENCES buildings(tenant_id, property_id, id),
   FOREIGN KEY (tenant_id, property_id, floor_id) REFERENCES floors(tenant_id, property_id, id)
 );
 CREATE INDEX rooms_type_idx ON rooms (tenant_id, property_id, room_type_id, id);
@@ -142,6 +146,7 @@ CREATE TABLE rate_plans (
   name                text NOT NULL CHECK (length(name) BETWEEN 1 AND 120),
   nightly_rate_minor  bigint NOT NULL CHECK (nightly_rate_minor BETWEEN 0 AND 100000000000),
   is_public           boolean NOT NULL DEFAULT true,
+  refundable          boolean NOT NULL DEFAULT true,
   is_active           boolean NOT NULL DEFAULT true,
   created_at          timestamptz NOT NULL DEFAULT now(),
   UNIQUE (tenant_id, property_id, id),
@@ -156,6 +161,7 @@ CREATE TABLE seasonal_rules (
   id                uuid PRIMARY KEY,
   name              text NOT NULL CHECK (length(name) BETWEEN 1 AND 120),
   room_type_id      uuid,
+  rate_plan_id      uuid,
   during            daterange NOT NULL CHECK (NOT isempty(during) AND lower_inc(during) AND NOT upper_inc(during)
                                               AND NOT lower_inf(during) AND NOT upper_inf(during)),
   days_of_week      integer NOT NULL DEFAULT 127 CHECK (days_of_week BETWEEN 1 AND 127),
@@ -166,6 +172,7 @@ CREATE TABLE seasonal_rules (
   created_at        timestamptz NOT NULL DEFAULT now(),
   FOREIGN KEY (tenant_id, property_id) REFERENCES properties(tenant_id, id),
   FOREIGN KEY (tenant_id, property_id, room_type_id) REFERENCES room_types(tenant_id, property_id, id),
+  FOREIGN KEY (tenant_id, property_id, rate_plan_id) REFERENCES rate_plans(tenant_id, property_id, id),
   CHECK (adjustment_kind <> 'percent' OR adjustment_value BETWEEN -10000 AND 100000),
   CHECK (adjustment_kind <> 'override' OR adjustment_value >= 0)
 );

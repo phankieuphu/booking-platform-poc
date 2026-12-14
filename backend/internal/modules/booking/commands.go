@@ -177,7 +177,7 @@ func (m *Module) checkIn(c *gin.Context) error {
 				return err
 			}
 			if hk != "clean" && hk != "inspected" && !in.AllowUnreadyRoom {
-				return httpx.Conflict("room_not_ready", "room "+a.Number+" is "+hk+"; transfer the guest or set allowUnreadyRoom").
+				return httpx.Conflict("ROOM_NOT_READY", "room "+a.Number+" is "+hk+"; transfer the guest or set allowUnreadyRoom").
 					With("roomId", a.RoomID)
 			}
 			if _, err := x.tx.Exec(ctx, `UPDATE room_allocations SET status = 'in_house', updated_at = now() WHERE id = $1`, a.ID); err != nil {

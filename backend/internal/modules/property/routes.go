@@ -10,13 +10,13 @@ import (
 // Routes registers property endpoints. staff is authenticated; prop is staff + PropertyScope.
 func (m *Module) Routes(staff, prop *gin.RouterGroup) {
 	h := httpx.Handle
-	manage := auth.Require(auth.PermPropertyManage)
+	manage := auth.Require(auth.PermRoomsWrite)
 	read := auth.Require(auth.PermReservationsRead)
 
 	staff.GET("/properties", h(m.listProperties))
-	staff.POST("/properties", auth.Require(auth.PermPropertiesCreate), h(m.createProperty))
+	staff.POST("/properties", auth.Require(auth.PermPropertyWrite), h(m.createProperty))
 	prop.GET("", h(m.getPropertyH))
-	prop.PATCH("", manage, h(m.patchProperty))
+	prop.PATCH("", auth.Require(auth.PermPropertyWrite), h(m.patchProperty))
 
 	prop.GET("/buildings", h(m.listBuildings))
 	prop.POST("/buildings", manage, h(m.createBuilding))
@@ -37,7 +37,7 @@ func (m *Module) Routes(staff, prop *gin.RouterGroup) {
 	prop.POST("/rooms", manage, h(m.createRoom))
 	prop.PATCH("/rooms/:roomId", manage, h(m.patchRoom))
 	prop.DELETE("/rooms/:roomId", manage, h(func(c *gin.Context) error { return m.deleteRow(c, "rooms", "roomId", "room") }))
-	prop.PUT("/rooms/:roomId/housekeeping-status", auth.Require(auth.PermRoomsStatus), h(m.setHousekeeping))
+	prop.PUT("/rooms/:roomId/housekeeping-status", auth.Require(auth.PermRoomsStatusWrite), h(m.setHousekeeping))
 	prop.GET("/rooms/:roomId/history", read, h(m.roomHistory))
 
 	prop.GET("/rate-plans", h(m.listRatePlans))
@@ -52,6 +52,6 @@ func (m *Module) Routes(staff, prop *gin.RouterGroup) {
 
 	prop.GET("/calendar", read, h(m.calendar))
 	prop.GET("/room-blocks", read, h(m.listBlocks))
-	prop.POST("/room-blocks", auth.Require(auth.PermRoomsStatus), h(m.createBlock))
-	prop.POST("/room-blocks/:blockId/cancel", auth.Require(auth.PermRoomsStatus), h(m.cancelBlock))
+	prop.POST("/room-blocks", auth.Require(auth.PermRoomsStatusWrite), h(m.createBlock))
+	prop.POST("/room-blocks/:blockId/cancel", auth.Require(auth.PermRoomsStatusWrite), h(m.cancelBlock))
 }

@@ -21,7 +21,7 @@ import (
 // Cookie and header names.
 const (
 	SessionCookie = "hotel_session"
-	CSRFCookie    = "hotel_csrf"
+	CSRFCookie    = "csrf_token"
 	CSRFHeader    = "X-CSRF-Token"
 )
 
@@ -142,11 +142,14 @@ func (a *Authenticator) LoadPrincipal(ctx context.Context, identityID, tenantID 
 	found := true
 	err := a.DB.InTenant(ctx, db.Scope{TenantID: tenantID, IdentityID: identityID}, func(ctx context.Context, tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `
-			SELECT m.id, m.role_id, r.name FROM memberships m
-			JOIN roles r ON r.tenant_id = m.tenant_id AND r.id = m.role_id
-			JOIN tenants t ON t.id = m.tenant_id
+			SELECT m.id, t.name,
+			       coalesce((SELECT array_agg(r.id ORDER BY r.name) FROM membership_roles mr JOIN roles r ON r.id = mr.role_id
+			                 WHERE mr.membership_id = m.id), '{}'),
+			       coalesce((SELECT array_agg(r.name ORDER BY r.name) FROM membership_roles mr JOIN roles r ON r.id = mr.role_id
+			                 WHERE mr.membership_id = m.id), '{}')
+			FROM memberships m JOIN tenants t ON t.id = m.tenant_id
 			WHERE m.tenant_id = $1 AND m.identity_id = $2 AND m.status = 'active' AND t.status = 'active'`,
-			tenantID, identityID).Scan(&p.MembershipID, &p.RoleID, &p.RoleName)
+			tenantID, identityID).Scan(&p.MembershipID, &p.TenantName, &p.RoleIDs, &p.RoleNames)
 		if db.IsNoRows(err) {
 			found = false
 			return nil
@@ -154,7 +157,8 @@ func (a *Authenticator) LoadPrincipal(ctx context.Context, identityID, tenantID 
 		if err != nil {
 			return err
 		}
-		perms, err := collectStrings(ctx, tx, `SELECT permission_code FROM role_permissions WHERE role_id = $1`, p.RoleID)
+		perms, err := collectStrings(ctx, tx, `SELECT DISTINCT rp.permission_code FROM membership_roles mr
+			JOIN role_permissions rp ON rp.role_id = mr.role_id WHERE mr.membership_id = $1`, p.MembershipID)
 		if err != nil {
 			return err
 		}

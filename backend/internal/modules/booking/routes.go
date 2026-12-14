@@ -18,7 +18,7 @@ func (m *Module) Routes(public, prop *gin.RouterGroup) {
 
 	read := auth.Require(auth.PermReservationsRead)
 	write := auth.Require(auth.PermReservationsWrite)
-	stays := auth.Require(auth.PermStaysOperate)
+	stays := auth.Require(auth.PermReservationsCheckin)
 	prop.GET("/availability", read, h(m.staffAvailability))
 	prop.GET("/reservations", read, h(m.listReservations))
 	prop.POST("/reservations", write, h(m.staffCreate))

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -247,8 +248,8 @@ func (m *Module) patchRole(c *gin.Context) error {
 		if err := checkGrantable(p, *in.Permissions); err != nil {
 			return err
 		}
-		if id == p.RoleID {
-			return httpx.Conflict("self_lockout", "you cannot change the permissions of your own role")
+		if slices.Contains(p.RoleIDs, id) {
+			return httpx.Conflict("SELF_LOCKOUT", "you cannot change the permissions of your own role")
 		}
 	}
 	var r Role
@@ -469,7 +470,7 @@ func (m *Module) patchStaff(c *gin.Context) error {
 	}
 	p := auth.FromContext(c)
 	if id == p.MembershipID {
-		return httpx.Conflict("self_lockout", "you cannot change your own role or status")
+		return httpx.Conflict("SELF_LOCKOUT", "you cannot change your own role or status")
 	}
 	var s StaffMember
 	err = m.DB.InTenant(c.Request.Context(), p.Scope(), func(ctx context.Context, tx pgx.Tx) error {

@@ -325,7 +325,7 @@ func (m *Module) patchRoom(c *gin.Context) error {
 			return err
 		}
 		if busy {
-			return httpx.Conflict("room_has_allocations", "the room has current or future allocations; transfer them first")
+			return httpx.Conflict("ROOM_HAS_ALLOCATIONS", "the room has current or future allocations; transfer them first")
 		}
 	}
 	return writeRow[Room](m, c, http.StatusOK, "room",

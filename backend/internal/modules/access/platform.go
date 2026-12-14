@@ -38,7 +38,7 @@ func (m *Module) createPlatformSession(c *gin.Context) error {
 		return err
 	}
 	if !ident.Platform {
-		return httpx.NewError(http.StatusUnauthorized, "invalid_credentials", "email or password is incorrect")
+		return httpx.NewError(http.StatusUnauthorized, "INVALID_CREDENTIALS", "email or password is incorrect")
 	}
 	token, csrf, expires, err := m.insertSession(c.Request.Context(), ident.ID, nil, auth.KindPlatform)
 	if err != nil {

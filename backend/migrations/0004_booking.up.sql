@@ -57,7 +57,7 @@ CREATE TABLE reservations (
   property_id           uuid NOT NULL,
   id                    uuid PRIMARY KEY,
   booking_reference     text NOT NULL UNIQUE,
-  source                text NOT NULL CHECK (source IN ('online', 'walk_in', 'phone', 'email', 'staff')),
+  source                text NOT NULL CHECK (source IN ('direct_web', 'walk_in', 'phone', 'corporate', 'other')),
   status                text NOT NULL CHECK (status IN ('confirmed', 'checked_in', 'checked_out', 'cancelled', 'no_show')),
   payment_status        text NOT NULL DEFAULT 'unpaid'
                         CHECK (payment_status IN ('unpaid', 'partially_paid', 'paid', 'refunded')),
@@ -72,6 +72,7 @@ CREATE TABLE reservations (
   fee_total_minor       bigint NOT NULL DEFAULT 0,
   tax_total_minor       bigint NOT NULL DEFAULT 0,
   grand_total_minor     bigint NOT NULL DEFAULT 0,
+  original_total_minor  bigint NOT NULL DEFAULT 0,
   discount              jsonb,
   notes                 text NOT NULL DEFAULT '',
   hold_id               uuid,

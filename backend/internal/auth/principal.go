@@ -18,8 +18,9 @@ type Principal struct {
 	IsPlatformAdmin bool
 	TenantID        uuid.UUID
 	MembershipID    uuid.UUID
-	RoleID          uuid.UUID
-	RoleName        string
+	TenantName      string
+	RoleIDs         []uuid.UUID
+	RoleNames       []string
 	Permissions     map[string]bool
 	PropertyIDs     map[uuid.UUID]bool
 	CSRFToken       string

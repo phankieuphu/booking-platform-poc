@@ -28,12 +28,16 @@ type Provider interface {
 	Refund(ctx context.Context, operationID, originalReference string, amountMinor int64, currency string) (ProviderResult, error)
 }
 
-// Simulator tokens.
+// Simulator tokens (portal contract).
 const (
-	TokenApprove  = "tok_sim_approve"
-	TokenDecline  = "tok_sim_decline"
-	TokenFailOnce = "tok_sim_fail_once" // first call fails transiently, later calls succeed
+	TokenApprove      = "sim_approve"       // captured synchronously
+	TokenDecline      = "sim_decline"       // declined with card_declined
+	TokenAsyncApprove = "sim_async_approve" // provider reports processing first; completes on a later call
+	TokenTimeout      = "sim_timeout"       // first call fails transiently (timeout); a retry succeeds
 )
+
+// ErrProviderPending means the provider accepted the operation but has no final result yet.
+var ErrProviderPending = errors.New("payment provider result pending")
 
 // Simulator is a deterministic provider backed by its own ledger table, standing in for an
 // external gateway. It is idempotent per operation ID across processes.
@@ -41,7 +45,7 @@ type Simulator struct{ DB *db.DB }
 
 // ValidToken reports whether a simulator token is recognised.
 func ValidToken(t string) bool {
-	return t == TokenApprove || t == TokenDecline || t == TokenFailOnce
+	return t == TokenApprove || t == TokenDecline || t == TokenAsyncApprove || t == TokenTimeout
 }
 
 func (s *Simulator) call(ctx context.Context, operationID, kind string, amount int64, currency, token string) (ProviderResult, error) {
@@ -52,15 +56,17 @@ func (s *Simulator) call(ctx context.Context, operationID, kind string, amount i
 		switch token {
 		case TokenDecline:
 			initial = "declined"
-		case TokenFailOnce:
+		case TokenTimeout:
 			initial = "error"
+		case TokenAsyncApprove:
+			initial = "processing"
 		}
 		return tx.QueryRow(ctx, `
 			INSERT INTO simulator_operations (provider_operation_id, kind, amount_minor, currency, token, status, provider_reference)
 			VALUES ($1, $2, $3, $4, $5, $6, $7)
 			ON CONFLICT (provider_operation_id) DO UPDATE SET
 			  call_count = simulator_operations.call_count + 1,
-			  status = CASE WHEN simulator_operations.status = 'error' THEN 'succeeded' ELSE simulator_operations.status END,
+			  status = CASE WHEN simulator_operations.status IN ('error', 'processing') THEN 'succeeded' ELSE simulator_operations.status END,
 			  updated_at = now()
 			RETURNING status, provider_reference, call_count`,
 			operationID, kind, amount, currency, token, initial, "sim_"+strings.ReplaceAll(ids.New().String(), "-", "")[:20]).
@@ -74,6 +80,8 @@ func (s *Simulator) call(ctx context.Context, operationID, kind string, amount i
 		return ProviderResult{Succeeded: true, Reference: ref}, nil
 	case "declined":
 		return ProviderResult{Reference: ref, FailureCode: "card_declined"}, nil
+	case "processing":
+		return ProviderResult{}, ErrProviderPending
 	default:
 		return ProviderResult{}, ErrProviderUnavailable
 	}

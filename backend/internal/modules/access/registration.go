@@ -92,7 +92,7 @@ func (m *Module) Register(ctx context.Context, name, slug, ownerName, email, pas
 		if _, err := tx.Exec(ctx, `INSERT INTO tenants (id, name, slug, branding) VALUES ($1, $2, $3, $4)`,
 			res.TenantID, name, slug, map[string]any{"displayName": name}); err != nil {
 			if db.IsUniqueViolation(err, "tenants_slug_key") {
-				return httpx.Conflict("slug_taken", "that business slug is already in use").
+				return httpx.Conflict("SLUG_TAKEN", "that business slug is already in use").
 					With("fieldErrors", []httpx.FieldError{httpx.Field("businessSlug", "taken", "is already in use")})
 			}
 			return err
@@ -100,7 +100,7 @@ func (m *Module) Register(ctx context.Context, name, slug, ownerName, email, pas
 		if _, err := tx.Exec(ctx, `INSERT INTO identities (id, email, email_normalized, password_hash, full_name) VALUES ($1, $2, $3, $4, $5)`,
 			res.OwnerIdentityID, strings.TrimSpace(email), normalizeEmail(email), hash, ownerName); err != nil {
 			if db.IsUniqueViolation(err, "identities_email_normalized_key") {
-				return httpx.Conflict("email_taken", "an account with that email already exists; sign in to continue").
+				return httpx.Conflict("EMAIL_TAKEN", "an account with that email already exists; sign in to continue").
 					With("fieldErrors", []httpx.FieldError{httpx.Field("owner.email", "taken", "is already registered")})
 			}
 			return err

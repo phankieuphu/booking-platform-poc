@@ -20,8 +20,9 @@ import (
 // Payment methods.
 const (
 	MethodCash         = "cash"
+	MethodCardTerminal = "card_terminal"
 	MethodBankTransfer = "bank_transfer"
-	MethodCard         = "card_simulated"
+	MethodSimulated    = "simulated_online"
 )
 
 // Payments coordinates payment operations. Posting happens under the folio row lock; provider
@@ -41,13 +42,14 @@ type CaptureRequest struct {
 	Currency     string
 	Method       string
 	Purpose      string // deposit | payment
-	Token        string // simulator token for card payments
+	Token        string // simulator token for simulated online payments
+	Note         string
 	RequestedBy  *uuid.UUID
 	BusinessDate time.Time
 }
 
 // IsAsync reports whether a method completes through the provider (202) rather than immediately.
-func IsAsync(method string) bool { return method == MethodCard }
+func IsAsync(method string) bool { return method == MethodSimulated }
 
 // RequestCapture creates a payment operation inside the caller's transaction. Manual tenders
 // (cash, bank transfer) are posted immediately. Card payments are created pending with an outbox
@@ -76,10 +78,10 @@ func (p *Payments) RequestCapture(ctx context.Context, tx pgx.Tx, r CaptureReque
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO payment_operations (tenant_id, property_id, id, folio_id, kind, method, status, amount_minor, currency, provider,
-		  provider_operation_id, simulator_token, purpose, requested_by, business_date, completed_at)
-		VALUES ($1, $2, $3, $4, 'capture', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, CASE WHEN $6 = 'succeeded' THEN now() END)`,
+		  provider_operation_id, simulator_token, purpose, note, requested_by, business_date, completed_at)
+		VALUES ($1, $2, $3, $4, 'capture', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, CASE WHEN $6 = 'succeeded' THEN now() END)`,
 		r.TenantID, r.PropertyID, id, r.FolioID, r.Method, status, r.AmountMinor, r.Currency, provider,
-		"op_"+id.String(), token, r.Purpose, r.RequestedBy, r.BusinessDate); err != nil {
+		"op_"+id.String(), token, r.Purpose, nilIfBlank(r.Note), r.RequestedBy, r.BusinessDate); err != nil {
 		return uuid.Nil, err
 	}
 	if status == "succeeded" {
@@ -161,10 +163,10 @@ func (p *Payments) postSucceeded(ctx context.Context, tx pgx.Tx, opID uuid.UUID)
 	var kind, method, currency string
 	var amount int64
 	var businessDate time.Time
-	var requestedBy *uuid.UUID
-	if err := tx.QueryRow(ctx, `SELECT tenant_id, property_id, folio_id, kind, method, currency, amount_minor, business_date, requested_by
+	var requestedBy, originalID *uuid.UUID
+	if err := tx.QueryRow(ctx, `SELECT tenant_id, property_id, folio_id, kind, method, currency, amount_minor, business_date, requested_by, original_payment_id
 		FROM payment_operations WHERE id = $1`, opID).
-		Scan(&tenantID, &propertyID, &folioID, &kind, &method, &currency, &amount, &businessDate, &requestedBy); err != nil {
+		Scan(&tenantID, &propertyID, &folioID, &kind, &method, &currency, &amount, &businessDate, &requestedBy, &originalID); err != nil {
 		return err
 	}
 	entryType, receiptKind, desc := EntryPayment, "payment", "Payment ("+method+")"
@@ -181,9 +183,13 @@ func (p *Payments) postSucceeded(ctx context.Context, tx pgx.Tx, opID uuid.UUID)
 		return err
 	}
 	receiptID := ids.New()
-	if _, err := tx.Exec(ctx, `INSERT INTO receipts (tenant_id, property_id, id, receipt_number, folio_id, payment_operation_id, kind, method, amount_minor, currency)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`, tenantID, propertyID, receiptID, fmt.Sprintf("RCT-%06d", seq), folioID, opID,
-		receiptKind, method, amount, currency); err != nil {
+	paymentID := opID
+	if originalID != nil {
+		paymentID = *originalID
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO receipts (tenant_id, property_id, id, receipt_number, folio_id, payment_operation_id, payment_id, kind, method, amount_minor, currency)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`, tenantID, propertyID, receiptID, fmt.Sprintf("RCT-%06d", seq), folioID, opID,
+		paymentID, receiptKind, method, amount, currency); err != nil {
 		return err
 	}
 	if err := RefreshReservationPaymentStatus(ctx, tx, folioID); err != nil {
@@ -259,4 +265,11 @@ func (p *Payments) Process(ctx context.Context, tenantID, opID uuid.UUID) error 
 		}
 		return p.postSucceeded(ctx, tx, opID)
 	})
+}
+
+func nilIfBlank(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
 }

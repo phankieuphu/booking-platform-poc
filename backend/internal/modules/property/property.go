@@ -129,7 +129,7 @@ func (m *Module) createProperty(c *gin.Context) error {
 			in.ContactPhone, in.Amenities, in.CheckInTime, in.CheckOutTime, in.NoShowCutoffTime, in.HoldMinutes, in.TaxRateBps)
 		if err != nil {
 			if db.IsUniqueViolation(err, "properties_slug_key") {
-				return httpx.Conflict("slug_taken", "that property slug is already in use").
+				return httpx.Conflict("SLUG_TAKEN", "that property slug is already in use").
 					With("fieldErrors", []httpx.FieldError{httpx.Field("slug", "taken", "is already in use")})
 			}
 			return err
@@ -241,7 +241,7 @@ func (m *Module) deleteRow(c *gin.Context, table, param, what string) error {
 		tag, err := tx.Exec(ctx, `DELETE FROM `+table+` WHERE id = $1 AND property_id = $2`, id, prop.ID)
 		if err != nil {
 			if code, _ := db.PgCode(err); code == "23503" {
-				return httpx.Conflict("in_use", what+" is still referenced and cannot be deleted")
+				return httpx.Conflict("IN_USE", what+" is still referenced and cannot be deleted")
 			}
 			return err
 		}

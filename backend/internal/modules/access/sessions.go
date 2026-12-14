@@ -48,7 +48,7 @@ func (m *Module) checkCredentials(ctx context.Context, email, password string) (
 		return nil, err
 	}
 	if !auth.CheckPassword(r.Hash, password) || r.Status != "active" {
-		return nil, httpx.NewError(http.StatusUnauthorized, "invalid_credentials", "email or password is incorrect")
+		return nil, httpx.NewError(http.StatusUnauthorized, "INVALID_CREDENTIALS", "email or password is incorrect")
 	}
 	return &r, nil
 }
@@ -78,7 +78,7 @@ func (m *Module) createSession(c *gin.Context) error {
 		return err
 	}
 	if len(tenants) == 0 {
-		return httpx.NewError(http.StatusForbidden, "no_active_membership", "this account has no active business membership")
+		return httpx.NewError(http.StatusForbidden, "NO_ACTIVE_MEMBERSHIP", "this account has no active business membership")
 	}
 	tenantID := tenants[0].ID
 	if in.TenantID != nil {
@@ -244,7 +244,7 @@ func (m *Module) identityTenants(ctx context.Context, identityID uuid.UUID) ([]T
 func (m *Module) buildMe(ctx context.Context, p *auth.Principal) (*Me, error) {
 	me := &Me{
 		Identity:      IdentityView{ID: p.IdentityID, Email: p.Email, FullName: p.FullName},
-		Role:          RoleRef{ID: p.RoleID, Name: p.RoleName},
+		Role:          RoleRef{},
 		AllProperties: p.AllProperties(),
 		CSRFToken:     p.CSRFToken,
 		Permissions:   []string{},

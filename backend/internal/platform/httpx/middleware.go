@@ -78,5 +78,5 @@ func NoRoute(c *gin.Context) { Fail(c, NotFound("route")) }
 
 // NoMethod renders unsupported methods as problem+json.
 func NoMethod(c *gin.Context) {
-	Fail(c, NewError(http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed"))
+	Fail(c, NewError(http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed"))
 }

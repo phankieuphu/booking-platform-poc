@@ -1,6 +1,7 @@
 DROP POLICY IF EXISTS tenant_self_read ON tenants;
 DROP TABLE IF EXISTS audit_events;
 DROP TABLE IF EXISTS sessions;
+DROP TABLE IF EXISTS membership_roles;
 DROP TABLE IF EXISTS memberships;
 DROP TABLE IF EXISTS role_permissions;
 DROP TABLE IF EXISTS roles;
