@@ -9,6 +9,9 @@ FROM base AS builder
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 ENV NEXT_TELEMETRY_DISABLED=1
+# Next.js resolves rewrites() at build time, so the API origin must be known here.
+ARG API_INTERNAL_ORIGIN=http://api:8080
+ENV API_INTERNAL_ORIGIN=$API_INTERNAL_ORIGIN
 RUN npm run build
 
 FROM base AS runner
