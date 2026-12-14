@@ -11,13 +11,13 @@ import (
 
 	"github.com/rontech/booking-platform-poc/backend/internal/auth"
 	"github.com/rontech/booking-platform-poc/backend/internal/modules/billing"
+	"github.com/rontech/booking-platform-poc/backend/internal/modules/policy"
 	"github.com/rontech/booking-platform-poc/backend/internal/modules/property"
 	"github.com/rontech/booking-platform-poc/backend/internal/outbox"
 	"github.com/rontech/booking-platform-poc/backend/internal/platform/audit"
 	"github.com/rontech/booking-platform-poc/backend/internal/platform/dates"
 	"github.com/rontech/booking-platform-poc/backend/internal/platform/db"
 	"github.com/rontech/booking-platform-poc/backend/internal/platform/httpx"
-	"github.com/rontech/booking-platform-poc/backend/internal/platform/money"
 )
 
 // cmdCtx is the locked state a reservation command works on.
@@ -34,6 +34,25 @@ type cmdCtx struct {
 	now       time.Time
 	today     time.Time
 	affected  []AffectedRoom
+	// policyVersionID is the reservation's pinned policy version; pol caches its effective rules.
+	policyVersionID uuid.UUID
+	pol             *policy.Version
+}
+
+func (x *cmdCtx) state() resState {
+	return resState{ID: x.id, Status: x.status, Arrival: x.arrival, Departure: x.departure, FolioID: x.folioID, PolicyVersionID: x.policyVersionID}
+}
+
+// policy returns the reservation's pinned policy version (the legacy version reads live settings).
+func (x *cmdCtx) policy(ctx context.Context) (*policy.Version, error) {
+	if x.pol == nil {
+		v, err := policy.PinnedRules(ctx, x.tx, x.prop, x.policyVersionID)
+		if err != nil {
+			return nil, err
+		}
+		x.pol = v
+	}
+	return x.pol, nil
 }
 
 // runCommand locks the reservation row and runs fn in one transaction, then audits the command and
@@ -48,8 +67,9 @@ func (m *Module) runCommand(c *gin.Context, action, reason string, meta map[stri
 	var res *ReservationDetail
 	err = m.DB.InTenant(c.Request.Context(), p.Scope(), func(ctx context.Context, tx pgx.Tx) error {
 		x := &cmdCtx{tx: tx, p: p, prop: prop, id: id, now: now, today: prop.BusinessDate(now)}
-		err := tx.QueryRow(ctx, `SELECT r.status, r.arrival, r.departure, r.discount, f.id FROM reservations r JOIN folios f ON f.reservation_id = r.id
-			WHERE r.id = $1 AND r.property_id = $2 FOR UPDATE OF r`, id, prop.ID).Scan(&x.status, &x.arrival, &x.departure, &x.discount, &x.folioID)
+		err := tx.QueryRow(ctx, `SELECT r.status, r.arrival, r.departure, r.discount, f.id, r.policy_version_id FROM reservations r
+			JOIN folios f ON f.reservation_id = r.id WHERE r.id = $1 AND r.property_id = $2 FOR UPDATE OF r`, id, prop.ID).
+			Scan(&x.status, &x.arrival, &x.departure, &x.discount, &x.folioID, &x.policyVersionID)
 		if db.IsNoRows(err) {
 			return httpx.NotFound("reservation")
 		}
@@ -125,21 +145,24 @@ type reasonInput struct {
 	Reason string `json:"reason" binding:"required,min=1,max=500"`
 }
 
+// cancel applies the reservation's pinned cancellation policy (property-local cutoff, fee) in the
+// command transaction: rooms are released, nights credited (except a retained first night), any
+// fee charge posted, and the assessment recorded once. Refunds of collected money are a separate,
+// idempotent billing operation.
 func (m *Module) cancel(c *gin.Context) error {
-	var in reasonInput
+	var in policyCommandInput
 	if err := httpx.BindJSON(c, &in); err != nil {
 		return err
 	}
-	return m.runCommand(c, "reservation.cancelled", in.Reason, nil, func(ctx context.Context, x *cmdCtx) error {
+	meta := map[string]any{}
+	return m.runCommand(c, "reservation.cancelled", in.Reason, meta, func(ctx context.Context, x *cmdCtx) error {
 		if err := CheckCancel(x.status); err != nil {
 			return err
 		}
 		if err := x.releaseAll(ctx, "cancelled"); err != nil {
 			return err
 		}
-		// Future allocation is released and posted room charges are credited. Refunds of collected
-		// money are a separate billing operation.
-		if _, err := billing.CreditNights(ctx, x.tx, x.folioID, x.arrival, nil, "cancellation", x.today, &x.p.IdentityID); err != nil {
+		if err := settlePolicyCommand(ctx, x, ActionCancel, in, meta); err != nil {
 			return err
 		}
 		if _, err := x.tx.Exec(ctx, `UPDATE reservations SET status = 'cancelled', cancelled_at = $2, cancel_reason = $3 WHERE id = $1`,
@@ -272,20 +295,23 @@ func maxDate(a, b time.Time) time.Time {
 	return b
 }
 
+// noShow applies the reservation's pinned no-show policy: allowed from the policy's property-local
+// earliest time on the arrival date (an authorised override may record it earlier on that date),
+// releasing rooms and applying the fee (legacy: the first night is retained) exactly once.
 func (m *Module) noShow(c *gin.Context) error {
-	var in reasonInput
+	var in policyCommandInput
 	if err := httpx.BindJSON(c, &in); err != nil {
 		return err
 	}
-	return m.runCommand(c, "reservation.no_show", in.Reason, nil, func(ctx context.Context, x *cmdCtx) error {
-		if err := CheckNoShow(x.status, x.arrival, x.now, x.prop.Location, x.prop.NoShowCutoff); err != nil {
-			return err
+	meta := map[string]any{}
+	return m.runCommand(c, "reservation.no_show", in.Reason, meta, func(ctx context.Context, x *cmdCtx) error {
+		if x.status != StatusConfirmed {
+			return transitionErr(x.status, "mark as no-show")
 		}
 		if err := x.releaseAll(ctx, "no_show"); err != nil {
 			return err
 		}
-		// POC policy: the first night is retained as the no-show charge; later nights are credited.
-		if _, err := billing.CreditNights(ctx, x.tx, x.folioID, x.arrival.AddDate(0, 0, 1), nil, "no_show", x.today, &x.p.IdentityID); err != nil {
+		if err := settlePolicyCommand(ctx, x, ActionNoShow, in, meta); err != nil {
 			return err
 		}
 		if _, err := x.tx.Exec(ctx, `UPDATE reservations SET status = 'no_show', no_show_at = $2 WHERE id = $1`, x.id, x.now); err != nil {
@@ -440,6 +466,9 @@ type reservationPatch struct {
 	Reason          string     `json:"reason" binding:"max=500"`
 	PrimaryGuestID  *uuid.UUID `json:"primaryGuestId"`
 	Version         *int       `json:"version"`
+	// ApplyCurrentPolicy re-pins the reservation to the policy version that applies to new bookings
+	// now. Existing nightly prices are kept unless reprice is also true.
+	ApplyCurrentPolicy bool `json:"applyCurrentPolicy"`
 }
 
 // patchReservation edits special requests and the primary guest, and changes stay dates. A date
@@ -454,8 +483,11 @@ func (m *Module) patchReservation(c *gin.Context) error {
 	}
 	meta := map[string]any{"arrival": in.Arrival, "departure": in.Departure, "reprice": in.Reprice, "specialRequests": in.SpecialRequests != nil}
 	action := "reservation.updated"
-	if in.Arrival != nil || in.Departure != nil {
+	switch {
+	case in.Arrival != nil || in.Departure != nil:
 		action = "reservation.dates_changed"
+	case in.ApplyCurrentPolicy:
+		action = "reservation.terms_changed"
 	}
 	return m.runCommand(c, action, in.Reason, meta, func(ctx context.Context, x *cmdCtx) error {
 		if in.Version != nil {
@@ -484,6 +516,11 @@ func (m *Module) patchReservation(c *gin.Context) error {
 				return err
 			}
 			if _, err := x.tx.Exec(ctx, `UPDATE reservations SET primary_guest_id = $2 WHERE id = $1`, x.id, *in.PrimaryGuestID); err != nil {
+				return err
+			}
+		}
+		if in.ApplyCurrentPolicy {
+			if err := m.repinPolicy(ctx, x, meta); err != nil {
 				return err
 			}
 		}
@@ -662,9 +699,13 @@ func (m *Module) rewriteNights(ctx context.Context, x *cmdCtx, lineID uuid.UUID,
 		if x.discount != nil && x.discount.Kind == "percent" {
 			applyDiscount(line, x.discount)
 		}
+		// New and repriced nights are taxed with the reservation's pinned policy.
+		pol, err := x.policy(ctx)
+		if err != nil {
+			return err
+		}
 		for j := range line[0].Nights {
-			n := &line[0].Nights[j]
-			n.TaxMinor = money.ApplyBps(n.RateMinor-n.DiscountMinor, x.prop.TaxRateBps)
+			line[0].Nights[j].applyTax(pol.Rules.Tax)
 		}
 		charges, err := insertNightlyPrices(ctx, x.tx, x.p.TenantID, x.prop, x.id, lineID, line[0], maxRev+1)
 		if err != nil {
@@ -681,4 +722,27 @@ func (m *Module) rewriteNights(ctx context.Context, x *cmdCtx, lineID uuid.UUID,
 		return err
 	}
 	return billing.RefreshReservationPaymentStatus(ctx, x.tx, x.folioID)
+}
+
+// repinPolicy explicitly changes a reservation's agreed terms to the version that applies to new
+// bookings now. It is the only path that changes an existing booking's terms, and it is audited with
+// the previous and new versions.
+func (m *Module) repinPolicy(ctx context.Context, x *cmdCtx, meta map[string]any) error {
+	if x.status != StatusConfirmed && x.status != StatusCheckedIn {
+		return transitionErr(x.status, "change the terms of")
+	}
+	v, err := policy.Resolve(ctx, x.tx, x.prop, x.now)
+	if err != nil {
+		return err
+	}
+	meta["previousPolicyVersionId"], meta["policyVersionId"] = x.policyVersionID, v.ID
+	if v.ID == x.policyVersionID {
+		return nil
+	}
+	if _, err := x.tx.Exec(ctx, `UPDATE reservations SET policy_version_id = $2, agreed_terms = $3 WHERE id = $1`,
+		x.id, v.ID, policy.TermsFor(v, x.prop.Timezone)); err != nil {
+		return err
+	}
+	x.policyVersionID, x.pol = v.ID, v
+	return nil
 }

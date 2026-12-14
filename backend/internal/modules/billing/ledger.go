@@ -11,8 +11,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/rontech/booking-platform-poc/backend/internal/modules/policy"
 	"github.com/rontech/booking-platform-poc/backend/internal/platform/dates"
 	"github.com/rontech/booking-platform-poc/backend/internal/platform/ids"
+	"github.com/rontech/booking-platform-poc/backend/internal/platform/money"
 )
 
 // Entry types and categories.
@@ -265,4 +267,54 @@ func NextDocumentNumber(ctx context.Context, tx pgx.Tx, tenantID, propertyID uui
 		ON CONFLICT (property_id, kind) DO UPDATE SET next_value = document_sequences.next_value + 1
 		RETURNING next_value - 1`, tenantID, propertyID, kind).Scan(&n)
 	return n, err
+}
+
+// UncreditedNightCharges sums the uncredited remainder of the folio's nightly room and tax charges
+// for stay nights in [from, before) (before may be nil for no upper bound). It is the amount a
+// CreditNights call from the same night would reverse.
+func UncreditedNightCharges(ctx context.Context, tx pgx.Tx, folioID uuid.UUID, from time.Time, before *time.Time) (int64, error) {
+	var total int64
+	err := tx.QueryRow(ctx, `
+		SELECT coalesce(sum(e.amount_minor - coalesce((SELECT sum(c.amount_minor) FROM folio_entries c WHERE c.applies_to_entry_id = e.id), 0)), 0)
+		FROM folio_entries e JOIN nightly_prices np ON np.id = e.nightly_price_id
+		WHERE e.folio_id = $1 AND e.entry_type = 'charge' AND np.night >= $2 AND ($3::date IS NULL OR np.night < $3)`,
+		folioID, from, before).Scan(&total)
+	return total, err
+}
+
+// InvoiceTaxBreakdown groups the folio's net room charges (taxable base) and net tax by the tax
+// mode and rate persisted on their nightly price snapshots. Charges without recorded tax inputs
+// (manual postings, and nights priced before migration 0008) form an "unattributed" group, so the
+// breakdown always reconciles with the folio's tax total.
+func InvoiceTaxBreakdown(ctx context.Context, tx pgx.Tx, folioID uuid.UUID, currency string) ([]policy.TaxLine, error) {
+	rows, err := tx.Query(ctx, `
+		WITH net AS (
+		  SELECT e.category, np.tax_mode, np.tax_rate_bps,
+		         CASE WHEN e.entry_type = 'charge' THEN e.amount_minor ELSE -e.amount_minor END AS amount
+		  FROM folio_entries e LEFT JOIN nightly_prices np ON np.id = e.nightly_price_id
+		  WHERE e.folio_id = $1 AND e.entry_type IN ('charge', 'credit') AND e.category IN ('room', 'tax'))
+		SELECT tax_mode, tax_rate_bps,
+		       coalesce(sum(amount) FILTER (WHERE category = 'room'), 0),
+		       coalesce(sum(amount) FILTER (WHERE category = 'tax'), 0)
+		FROM net GROUP BY tax_mode, tax_rate_bps
+		ORDER BY tax_rate_bps NULLS LAST, tax_mode NULLS LAST`, folioID)
+	if err != nil {
+		return nil, err
+	}
+	out := []policy.TaxLine{}
+	for rows.Next() {
+		var l policy.TaxLine
+		var taxable, tax int64
+		if err := rows.Scan(&l.Mode, &l.RateBps, &taxable, &tax); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if taxable == 0 && tax == 0 {
+			continue
+		}
+		l.Taxable, l.Tax, l.Unattributed = money.New(taxable, currency), money.New(tax, currency), l.Mode == nil
+		out = append(out, l)
+	}
+	rows.Close()
+	return out, rows.Err()
 }

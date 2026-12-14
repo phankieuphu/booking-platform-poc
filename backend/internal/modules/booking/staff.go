@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/rontech/booking-platform-poc/backend/internal/auth"
+	"github.com/rontech/booking-platform-poc/backend/internal/modules/policy"
 	"github.com/rontech/booking-platform-poc/backend/internal/platform/audit"
 	"github.com/rontech/booking-platform-poc/backend/internal/platform/dates"
 	"github.com/rontech/booking-platform-poc/backend/internal/platform/db"
@@ -128,7 +129,11 @@ func (m *Module) staffCreate(c *gin.Context) error {
 		if err != nil {
 			return err
 		}
-		priced, totals := PriceLines(lines, arrival, departure, rules, disc, prop.TaxRateBps)
+		pol, err := policy.Resolve(ctx, tx, prop, now)
+		if err != nil {
+			return err
+		}
+		priced, totals := PriceLines(lines, arrival, departure, rules, disc, pol.Rules.Tax)
 		allocated, err := AllocateRooms(ctx, tx, prop.ID, reqs, arrival, departure)
 		if err != nil {
 			return err
@@ -148,13 +153,15 @@ func (m *Module) staffCreate(c *gin.Context) error {
 		}
 		created, err := insertReservation(ctx, tx, newReservation{Prop: prop, TenantID: p.TenantID, Source: in.Source, Arrival: arrival,
 			Departure: departure, Adults: in.Adults, Children: in.Children, Lines: priced, Totals: totals, Discount: disc,
-			PrimaryGuest: primary, ExtraGuests: in.AdditionalGuestIDs, Notes: in.SpecialRequests, Actor: &p.IdentityID, Rooms: allocated})
+			PrimaryGuest: primary, ExtraGuests: in.AdditionalGuestIDs, Notes: in.SpecialRequests, Actor: &p.IdentityID, Rooms: allocated,
+			Policy: pol})
 		if err != nil {
 			return err
 		}
 		if err := audit.Record(ctx, tx, audit.Event{TenantID: &p.TenantID, PropertyID: &prop.ID, ActorID: &p.IdentityID,
 			Action: "reservation.created", TargetType: "reservation", TargetID: created.ID.String(), RequestID: httpx.RequestID(c),
-			Reason: discountReason(disc), Metadata: map[string]any{"source": in.Source, "bookingReference": created.Reference, "discount": disc}}); err != nil {
+			Reason: discountReason(disc), Metadata: map[string]any{"source": in.Source, "bookingReference": created.Reference, "discount": disc,
+				"policyVersionId": pol.ID}}); err != nil {
 			return err
 		}
 		res, err = loadReservation(ctx, tx, prop.ID, created.ID)

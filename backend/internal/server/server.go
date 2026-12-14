@@ -15,6 +15,7 @@ import (
 	"github.com/rontech/booking-platform-poc/backend/internal/modules/billing"
 	"github.com/rontech/booking-platform-poc/backend/internal/modules/booking"
 	"github.com/rontech/booking-platform-poc/backend/internal/modules/materials"
+	"github.com/rontech/booking-platform-poc/backend/internal/modules/policy"
 	"github.com/rontech/booking-platform-poc/backend/internal/modules/property"
 	"github.com/rontech/booking-platform-poc/backend/internal/modules/reporting"
 	"github.com/rontech/booking-platform-poc/backend/internal/platform/httpx"
@@ -51,6 +52,7 @@ func New(d app.Deps, payments *billing.Payments) *gin.Engine {
 	billingModule.PublicRoutes(v1)
 	(&materials.Module{Deps: d}).Routes(staff, prop)
 	(&reporting.Module{Deps: d}).Routes(prop)
+	(&policy.Module{Deps: d}).Routes(prop)
 	return r
 }
 

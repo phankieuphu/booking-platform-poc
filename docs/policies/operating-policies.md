@@ -62,7 +62,8 @@ deposits remain a separate, idempotent billing operation.
 
 | Action | Permission | Scope | Owner | Manager | Receptionist | Accountant | Housekeeping |
 |---|---|---|---|---|---|---|---|
-| View policies, history, assessments | `policies.read` | Property assignment | ✓ | ✓ | ✓ | ✓ | |
+| View policies and history | `policies.read` | Property assignment | ✓ | ✓ | ✓ | ✓ | |
+| View a cancellation/no-show assessment | `reservations.read` (unchanged) | Property assignment | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Edit and preview drafts | `policies.write` | Property assignment | ✓ | ✓ | | | |
 | Publish, toggle activation | `policies.publish` | Property assignment | ✓ | | | | |
 | Override fee or cutoff (with reason) | `reservations.policy_override` | Property assignment | ✓ | ✓ | | | |
@@ -72,7 +73,8 @@ deposits remain a separate, idempotent billing operation.
 Every policy operation is property-scoped. Callers must be assigned to the property or hold
 `properties.all`. Otherwise they get `404`, and they get `403` when a permission is missing. Migration 0008
 grants the new codes only to existing **Owner** system roles. Other roles get them when the matrix is
-approved, or when a tenant owner edits roles.
+approved, or when a tenant owner edits roles. Role templates for **new** tenants already follow the
+provisional matrix above (`auth.SystemRoles`).
 
 ## Worked examples (acceptance set)
 
@@ -154,10 +156,11 @@ for March is run on 2027-03-31.
 | ADR | 20,000 / 1 = 20,000 (**inflated by the advance posting**) | 10,000 / 1 = 10,000 |
 | Cancelled on 03-20 instead | −30,000 lodging on 03-20 and +20,000 on 03-30/31 (net −10,000 shown in March) | 0: credits follow the night of the charge they reverse |
 
-The preview basis counts only nights before the property's current business date. It attributes credits
+The preview basis counts only realized nights (before the property's current business date), for revenue
+and for occupied and sellable room nights alike. It attributes credits
 to the night of the charge they reverse. ADR's numerator is restricted to nights occupied by the same room
 line, so the numerator and the denominator count the same population. Revenue retained from no-shows and
-cancellations is reported separately as `retainedRevenue`. Whether to include it in lodging revenue is
+cancellations is reported separately as `unoccupiedRoomRevenue`. Whether to include it in lodging revenue is
 pending.
 
 ## Migration baseline

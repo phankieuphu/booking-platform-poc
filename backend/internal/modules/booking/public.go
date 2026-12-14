@@ -15,6 +15,7 @@ import (
 
 	"github.com/rontech/booking-platform-poc/backend/internal/auth"
 	"github.com/rontech/booking-platform-poc/backend/internal/modules/billing"
+	"github.com/rontech/booking-platform-poc/backend/internal/modules/policy"
 	"github.com/rontech/booking-platform-poc/backend/internal/platform/dates"
 	"github.com/rontech/booking-platform-poc/backend/internal/platform/db"
 	"github.com/rontech/booking-platform-poc/backend/internal/platform/httpx"
@@ -218,6 +219,10 @@ func (m *Module) availability(ctx context.Context, scope db.Scope, prop *auth.Pr
 		if err != nil {
 			return err
 		}
+		pol, err := policy.Resolve(ctx, tx, prop, m.Clock.Now())
+		if err != nil {
+			return err
+		}
 		capacity, adultCap := 0, 0
 		for _, id := range order {
 			rt := types[id]
@@ -228,7 +233,7 @@ func (m *Module) availability(ctx context.Context, scope db.Scope, prop *auth.Pr
 			if err != nil {
 				return err
 			}
-			priced, totals := PriceLines([]QuoteLine{{LineNo: 1, RoomTypeID: id, BaseRate: base}}, arrival, departure, rules, nil, prop.TaxRateBps)
+			priced, totals := PriceLines([]QuoteLine{{LineNo: 1, RoomTypeID: id, BaseRate: base}}, arrival, departure, rules, nil, pol.Rules.Tax)
 			row := AvailabilityRoomType{RoomTypeID: id, Code: rt.Code, RoomTypeName: rt.Name, Description: rt.Description, MaxAdults: rt.MaxAdults,
 				MaxChildren: rt.MaxChildren, MaxOccupancy: rt.MaxOccupancy, Amenities: rt.Amenities, AvailableCount: counts[id], RatePlanID: planID,
 				TotalPerRoom: money.New(totals.Grand, prop.Currency)}
@@ -342,24 +347,28 @@ type HoldLine struct {
 }
 
 // HoldResponse is CreateHoldResponse; discountTotal and rooms (per-room nightly detail) are extras.
+// policy carries the guest-visible terms pinned to the hold (shown before checkout).
 type HoldResponse struct {
-	HoldToken     string          `json:"holdToken"`
-	ExpiresAt     time.Time       `json:"expiresAt"`
-	Arrival       string          `json:"arrival"`
-	Departure     string          `json:"departure"`
-	Lines         []HoldLine      `json:"lines"`
-	RoomSubtotal  money.Money     `json:"roomSubtotal"`
-	FeesTotal     money.Money     `json:"feesTotal"`
-	TaxTotal      money.Money     `json:"taxTotal"`
-	GrandTotal    money.Money     `json:"grandTotal"`
-	DiscountTotal money.Money     `json:"discountTotal"`
-	Rooms         []QuoteLineView `json:"rooms"`
+	HoldToken     string           `json:"holdToken"`
+	ExpiresAt     time.Time        `json:"expiresAt"`
+	Arrival       string           `json:"arrival"`
+	Departure     string           `json:"departure"`
+	Lines         []HoldLine       `json:"lines"`
+	RoomSubtotal  money.Money      `json:"roomSubtotal"`
+	FeesTotal     money.Money      `json:"feesTotal"`
+	TaxTotal      money.Money      `json:"taxTotal"`
+	GrandTotal    money.Money      `json:"grandTotal"`
+	DiscountTotal money.Money      `json:"discountTotal"`
+	Rooms         []QuoteLineView  `json:"rooms"`
+	TaxBreakdown  []policy.TaxLine `json:"taxBreakdown"`
+	Policy        policy.StayTerms `json:"policy"`
 }
 
 func holdResponse(token string, expires time.Time, currency string, arrival, departure time.Time, lines []QuoteLine, t Totals, types map[uuid.UUID]RoomType) HoldResponse {
 	q := quoteView(currency, arrival, departure, lines, t, types)
 	r := HoldResponse{HoldToken: token, ExpiresAt: expires, Arrival: q.Arrival, Departure: q.Departure, RoomSubtotal: q.RoomTotal,
-		FeesTotal: q.FeeTotal, TaxTotal: q.TaxTotal, GrandTotal: q.GrandTotal, DiscountTotal: q.DiscountTotal, Rooms: q.Lines}
+		FeesTotal: q.FeeTotal, TaxTotal: q.TaxTotal, GrandTotal: q.GrandTotal, DiscountTotal: q.DiscountTotal, Rooms: q.Lines,
+		TaxBreakdown: quoteTaxBreakdown(lines, currency)}
 	idx := map[string]int{}
 	for _, l := range q.Lines {
 		key := l.RoomTypeID.String()
@@ -441,14 +450,20 @@ func (m *Module) createHold(c *gin.Context) error {
 		if err != nil {
 			return err
 		}
-		priced, totals := PriceLines(lines, arrival, departure, rules, nil, prop.TaxRateBps)
+		// The policy in effect when the quote is created is pinned to the hold and its booking.
+		pol, err := policy.Resolve(ctx, tx, prop, now)
+		if err != nil {
+			return err
+		}
+		priced, totals := PriceLines(lines, arrival, departure, rules, nil, pol.Rules.Tax)
 		rooms, err := AllocateRooms(ctx, tx, prop.ID, reqs, arrival, departure)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO holds (tenant_id, property_id, id, token_hash, arrival, departure, adults, children, currency, quote, total_minor, expires_at, created_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`, scope.TenantID, prop.ID, holdID, hash, arrival, departure,
-			in.Adults, in.Children, prop.Currency, storedQuote{priced, totals}, totals.Grand, expires, now); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO holds (tenant_id, property_id, id, token_hash, arrival, departure, adults, children, currency, quote,
+			total_minor, expires_at, created_at, policy_version_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`, scope.TenantID, prop.ID, holdID, hash, arrival, departure,
+			in.Adults, in.Children, prop.Currency, storedQuote{priced, totals}, totals.Grand, expires, now, pol.ID); err != nil {
 			return err
 		}
 		for _, l := range priced {
@@ -458,6 +473,7 @@ func (m *Module) createHold(c *gin.Context) error {
 			}
 		}
 		resp = holdResponse(token, expires, prop.Currency, arrival, departure, priced, totals, types)
+		resp.Policy = policy.TermsFor(pol, prop.Timezone).ForStay(arrival, prop.Location)
 		return nil
 	})
 	if err != nil {
@@ -499,18 +515,21 @@ type bookingInput struct {
 
 // BookingResponse is CreatePublicBookingResponse; payment details are extras.
 type BookingResponse struct {
-	BookingReference string       `json:"bookingReference"`
-	ReservationID    uuid.UUID    `json:"reservationId"`
-	ReservationState string       `json:"reservationState"`
-	PaymentState     string       `json:"paymentState"`
-	ConfirmedTotal   money.Money  `json:"confirmedTotal"`
-	Arrival          string       `json:"arrival"`
-	Departure        string       `json:"departure"`
-	PropertyName     string       `json:"propertyName"`
-	OperationID      *uuid.UUID   `json:"operationId"`
-	StatusURL        *string      `json:"statusUrl"`
-	PaymentAmount    *money.Money `json:"paymentAmount,omitempty"`
-	PaymentFailure   *string      `json:"paymentFailureCode,omitempty"`
+	BookingReference string           `json:"bookingReference"`
+	ReservationID    uuid.UUID        `json:"reservationId"`
+	ReservationState string           `json:"reservationState"`
+	PaymentState     string           `json:"paymentState"`
+	ConfirmedTotal   money.Money      `json:"confirmedTotal"`
+	Arrival          string           `json:"arrival"`
+	Departure        string           `json:"departure"`
+	PropertyName     string           `json:"propertyName"`
+	OperationID      *uuid.UUID       `json:"operationId"`
+	StatusURL        *string          `json:"statusUrl"`
+	PaymentAmount    *money.Money     `json:"paymentAmount,omitempty"`
+	PaymentFailure   *string          `json:"paymentFailureCode,omitempty"`
+	PolicyVersionID  uuid.UUID        `json:"policyVersionId"`
+	AgreedTerms      policy.StayTerms `json:"agreedTerms"`
+	TaxBreakdown     []policy.TaxLine `json:"taxBreakdown"`
 	operationPending bool
 }
 
@@ -558,9 +577,10 @@ func (m *Module) createBooking(c *gin.Context) error {
 		var arrival, departure time.Time
 		var adults, children int
 		var q storedQuote
-		err = tx.QueryRow(ctx, `SELECT id, status, expires_at, arrival, departure, adults, children, quote FROM holds
+		var policyVersionID uuid.UUID
+		err = tx.QueryRow(ctx, `SELECT id, status, expires_at, arrival, departure, adults, children, quote, policy_version_id FROM holds
 			WHERE token_hash = $1 AND property_id = $2 FOR UPDATE`, ids.HashToken(in.HoldToken), prop.ID).
-			Scan(&holdID, &holdStatus, &expiresAt, &arrival, &departure, &adults, &children, &q)
+			Scan(&holdID, &holdStatus, &expiresAt, &arrival, &departure, &adults, &children, &q, &policyVersionID)
 		if db.IsNoRows(err) {
 			return httpx.NotFound("hold")
 		}
@@ -572,6 +592,12 @@ func (m *Module) createBooking(c *gin.Context) error {
 		}
 		if holdStatus != "active" || !now.Before(expiresAt) {
 			return httpx.Conflict(httpx.CodeHoldExpired, "the hold has expired; check availability again").With("expiredAt", expiresAt)
+		}
+		// The booking keeps the terms pinned when the quote was created, even if a newer policy was
+		// published or activated while the guest was checking out.
+		pol, err := policy.PinnedRules(ctx, tx, prop, policyVersionID)
+		if err != nil {
+			return err
 		}
 		email := in.PrimaryGuest.Email
 		primary, err := upsertGuest(ctx, tx, scope.TenantID, prop.ID, GuestInput{FirstName: in.PrimaryGuest.FirstName,
@@ -589,7 +615,7 @@ func (m *Module) createBooking(c *gin.Context) error {
 		}
 		created, err := insertReservation(ctx, tx, newReservation{Prop: prop, TenantID: scope.TenantID, Arrival: arrival,
 			Departure: departure, Adults: adults, Children: children, Lines: q.Lines, Totals: q.Totals, PrimaryGuest: primary,
-			ExtraGuests: extra, Notes: in.SpecialRequests, HoldID: &holdID, Source: "direct_web"})
+			ExtraGuests: extra, Notes: in.SpecialRequests, HoldID: &holdID, Source: "direct_web", Policy: pol})
 		if err != nil {
 			return err
 		}
@@ -645,7 +671,8 @@ func (m *Module) bookingResponse(ctx context.Context, scope db.Scope, prop *auth
 			return err
 		}
 		out = BookingResponse{BookingReference: v.BookingReference, ReservationID: v.ReservationID, ReservationState: v.Status,
-			PaymentState: v.PaymentStatus, ConfirmedTotal: v.ConfirmedTotal, Arrival: v.Arrival, Departure: v.Departure, PropertyName: prop.Name}
+			PaymentState: v.PaymentStatus, ConfirmedTotal: v.ConfirmedTotal, Arrival: v.Arrival, Departure: v.Departure, PropertyName: prop.Name,
+			PolicyVersionID: v.PolicyVersionID, AgreedTerms: v.AgreedTerms, TaxBreakdown: v.TaxBreakdown}
 		var opID uuid.UUID
 		var status, currency string
 		var amount int64
@@ -699,6 +726,9 @@ type LookupView struct {
 	RoomSummary      []RoomSummary `json:"roomSummary"`
 	ConfirmedTotal   money.Money   `json:"confirmedTotal"`
 	BalanceDue       money.Money   `json:"balanceDue"`
+	// AgreedTerms summarises the pinned cancellation, no-show, and tax terms (no personal data).
+	AgreedTerms policy.StayTerms `json:"agreedTerms"`
+	TaxTotal    money.Money      `json:"taxTotal"`
 }
 
 // lookup returns a bounded reservation view when the booking reference and guest email match.
@@ -752,7 +782,8 @@ func (m *Module) lookup(c *gin.Context) error {
 		}
 		out = LookupView{BookingReference: v.BookingReference, PropertyName: propName, PropertySlug: propSlug, ReservationState: v.Status,
 			PaymentState: v.PaymentStatus, Arrival: v.Arrival, Departure: v.Departure, GuestName: first + initial,
-			RoomSummary: []RoomSummary{}, ConfirmedTotal: v.ConfirmedTotal, BalanceDue: v.BalanceDue}
+			RoomSummary: []RoomSummary{}, ConfirmedTotal: v.ConfirmedTotal, BalanceDue: v.BalanceDue, AgreedTerms: v.AgreedTerms,
+			TaxTotal: v.Price.TaxTotal}
 		idx := map[string]int{}
 		for _, l := range v.Lines {
 			if l.Status != "active" {

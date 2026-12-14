@@ -154,6 +154,13 @@ func NewEnvWithRedis(t testing.TB, redisURL string, tweak func(*config.Config)) 
 	if _, err := Migrator(t, name).Up(context.Background()); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
+	return Attach(t, name, redisURL, tweak)
+}
+
+// Attach starts the API against an existing, already migrated database (used by tests that
+// migrate in stages, such as migration verification on a populated database).
+func Attach(t testing.TB, name, redisURL string, tweak func(*config.Config)) *Env {
+	t.Helper()
 	ctx := context.Background()
 	database, err := db.Open(ctx, RoleURL(t, "hotel_app", name), RoleURL(t, "hotel_platform", name))
 	if err != nil {

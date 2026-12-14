@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/rontech/booking-platform-poc/backend/internal/modules/policy"
 	"github.com/rontech/booking-platform-poc/backend/internal/platform/dates"
 	"github.com/rontech/booking-platform-poc/backend/internal/platform/money"
 )
@@ -77,13 +78,24 @@ type Discount struct {
 	Reason string `json:"reason"`
 }
 
-// Night is one priced night of one room line.
+// Night is one priced night of one room line. RateMinor is the tax-exclusive room charge; the
+// tax inputs (list rate, rate, mode) are persisted so every amount can be explained later. Quotes
+// stored on holds created before migration 0008 have no tax inputs (TaxMode is empty).
 type Night struct {
 	Date          time.Time
 	RateMinor     int64
 	DiscountMinor int64
 	TaxMinor      int64
 	Source        string
+	ListRateMinor int64
+	TaxRateBps    int64
+	TaxMode       string
+}
+
+// applyTax replaces the night's list rate with the tax-exclusive room charge and sets its tax.
+func (n *Night) applyTax(tax policy.TaxRule) {
+	t := policy.ApplyTax(n.RateMinor, n.DiscountMinor, tax)
+	n.ListRateMinor, n.RateMinor, n.TaxMinor, n.TaxRateBps, n.TaxMode = t.ListRateMinor, t.RateMinor, t.TaxMinor, t.RateBps, t.Mode
 }
 
 // QuoteLine is one room in a quote.
@@ -107,8 +119,9 @@ type Totals struct {
 }
 
 // PriceLines prices every night of every line from its base rate and the seasonal rules, applies
-// an optional discount, and computes tax on the discounted rate. All arithmetic is in minor units.
-func PriceLines(lines []QuoteLine, arrival, departure time.Time, rules []SeasonalRule, discount *Discount, taxBps int64) ([]QuoteLine, Totals) {
+// an optional discount, and computes tax on the discounted rate with the applicable policy's tax
+// rule (exclusive or inclusive, rounded per night). All arithmetic is in minor units.
+func PriceLines(lines []QuoteLine, arrival, departure time.Time, rules []SeasonalRule, discount *Discount, tax policy.TaxRule) ([]QuoteLine, Totals) {
 	out := make([]QuoteLine, len(lines))
 	for i, l := range lines {
 		l.Nights = nil
@@ -123,7 +136,7 @@ func PriceLines(lines []QuoteLine, arrival, departure time.Time, rules []Seasona
 	for i := range out {
 		for j := range out[i].Nights {
 			n := &out[i].Nights[j]
-			n.TaxMinor = money.ApplyBps(n.RateMinor-n.DiscountMinor, taxBps)
+			n.applyTax(tax)
 			t.Room += n.RateMinor
 			t.Discount += n.DiscountMinor
 			t.Tax += n.TaxMinor

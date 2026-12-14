@@ -945,7 +945,15 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Allowed while `confirmed`. Releases future allocation and credits posted room and tax charges; refunds are a separate billing operation. */
+        /**
+         * @description Allowed while `confirmed`. Applies the reservation's **pinned** cancellation policy (`agreedTerms.cancellation`) at the
+         *     current instant: the cutoff is property-local and the cutoff instant itself counts as late. Rooms are released; posted
+         *     room and tax charges are credited except a retained first night (`first_night` fee); `percent_of_room_total` and `fixed`
+         *     fees post one `fee` charge. The assessment is recorded once per reservation. Refunds of collected money (for example a
+         *     deposit) remain a separate, idempotent billing operation. `override` requires `reservations.policy_override` (403
+         *     otherwise) and a reason; `expectedFeeMinor` guards against the fee changing after it was shown (409 POLICY_FEE_CHANGED).
+         *     Legacy terms reproduce the POC: no fee, all nights credited.
+         */
         post: operations["cancelReservation"];
         delete?: never;
         options?: never;
@@ -1029,8 +1037,208 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Allowed after the property-local no-show cutoff on the arrival date. Releases allocation; the first night is retained as the no-show charge and later nights are credited. */
+        /**
+         * @description Allowed from the pinned policy's property-local `noShow.earliestLocalTime` on the arrival date (409 BUSINESS_DATE_RULE before).
+         *     With `reservations.policy_override`, `override.ignoreCutoff` records it earlier on the arrival date. Releases allocation and
+         *     applies the pinned no-show fee once (legacy: the first night is retained, later nights are credited).
+         */
         post: operations["markNoShowReservation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/properties/{propertyId}/reservations/{reservationId}/policy-assessment": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Must be in the caller's tenant and assignments (404 otherwise) */
+                propertyId: components["parameters"]["PropertyId"];
+                reservationId: components["parameters"]["ReservationId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * What a cancellation or no-show would do now under the reservation's pinned policy
+         * @description Nothing is written. Shows the applicable cutoff, the fee and how it posts, estimated credits and balance, the rooms that would be released, why the action is blocked (if it is), and what the caller may override. Pass the fee back as `expectedFeeMinor` on the command.
+         */
+        get: operations["getReservationPolicyAssessment"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/properties/{propertyId}/policies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Must be in the caller's tenant and assignments (404 otherwise) */
+                propertyId: components["parameters"]["PropertyId"];
+            };
+            cookie?: never;
+        };
+        /** @description Activation state, the version that applies to new bookings now, the current version on the published timeline, scheduled versions, and the open draft. While activation is off, new bookings use the legacy version. */
+        get: operations["getPolicyOverview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/properties/{propertyId}/policies/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Must be in the caller's tenant and assignments (404 otherwise) */
+                propertyId: components["parameters"]["PropertyId"];
+            };
+            cookie?: never;
+        };
+        /** @description Publications and activation changes, newest first, with actor, versions, reason, and sign-off reference. */
+        get: operations["listPolicyHistory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/properties/{propertyId}/policies/versions/{versionId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Must be in the caller's tenant and assignments (404 otherwise) */
+                propertyId: components["parameters"]["PropertyId"];
+                /** @description Policy version of this property (404 otherwise) */
+                versionId: components["parameters"]["PolicyVersionId"];
+            };
+            cookie?: never;
+        };
+        get: operations["getPolicyVersion"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/properties/{propertyId}/policies/drafts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Must be in the caller's tenant and assignments (404 otherwise) */
+                propertyId: components["parameters"]["PropertyId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Creates the property's single draft, copying `basedOnVersionId` (default the current version) unless `rules` are given. 409 POLICY_DRAFT_EXISTS when a draft is open. */
+        post: operations["createPolicyDraft"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/properties/{propertyId}/policies/drafts/{versionId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Must be in the caller's tenant and assignments (404 otherwise) */
+                propertyId: components["parameters"]["PropertyId"];
+                /** @description Policy version of this property (404 otherwise) */
+                versionId: components["parameters"]["PolicyVersionId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["discardPolicyDraft"];
+        options?: never;
+        head?: never;
+        /** @description Replaces the draft's rules. `revision` must equal the draft's current revision (409 STALE_REVISION with `currentRevision` otherwise); each edit increments it. */
+        patch: operations["updatePolicyDraft"];
+        trace?: never;
+    };
+    "/api/v1/properties/{propertyId}/policies/drafts/{versionId}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Must be in the caller's tenant and assignments (404 otherwise) */
+                propertyId: components["parameters"]["PropertyId"];
+                /** @description Policy version of this property (404 otherwise) */
+                versionId: components["parameters"]["PolicyVersionId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Applies the draft and a comparison version (default the one applying to new bookings now) to a representative booking. Nothing is written. */
+        post: operations["previewPolicyDraft"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/properties/{propertyId}/policies/drafts/{versionId}/publish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Must be in the caller's tenant and assignments (404 otherwise) */
+                propertyId: components["parameters"]["PropertyId"];
+                /** @description Policy version of this property (404 otherwise) */
+                versionId: components["parameters"]["PolicyVersionId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * @description Publishes the draft as an immutable version with the next `versionNo`. The effective instant is `effectiveFrom` (UTC),
+         *     the property-local midnight starting `effectiveDate`, or now; it cannot be in the past (422) and must be later than every
+         *     existing publication (409 POLICY_EFFECTIVE_CONFLICT). Publication is serialised per property and audited with actor,
+         *     versions, reason, and `signOffReference`. Published versions apply to new bookings only while activation is on.
+         */
+        post: operations["publishPolicyDraft"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/properties/{propertyId}/policies/activation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Must be in the caller's tenant and assignments (404 otherwise) */
+                propertyId: components["parameters"]["PropertyId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /** @description Per-property release switch. Off (the default) makes new quotes, bookings, and invoices use the legacy version; switching it off again affects only new transactions, and existing holds and reservations keep their pinned terms. */
+        put: operations["setPolicyActivation"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2238,6 +2446,10 @@ export interface components {
             /** @description Backend extra */
             discountTotal?: components["schemas"]["Money"];
             rooms?: components["schemas"]["QuoteRoom"][];
+            /** @description Tax by mode and rate; show before checkout */
+            taxBreakdown?: components["schemas"]["TaxBreakdownLine"][];
+            /** @description Terms pinned to this hold (cancellation, no-show, tax); show before checkout */
+            policy?: components["schemas"]["AgreedTerms"];
         };
         CreatePublicBookingRequest: {
             holdToken: string;
@@ -2283,6 +2495,9 @@ export interface components {
             paymentAmount?: components["schemas"]["Money"];
             /** @description Backend extra */
             paymentFailureCode?: string;
+            policyVersionId?: components["schemas"]["UUID"];
+            agreedTerms?: components["schemas"]["AgreedTerms"];
+            taxBreakdown?: components["schemas"]["TaxBreakdownLine"][];
         };
         ReservationLookupRequest: {
             bookingReference: string;
@@ -2305,6 +2520,9 @@ export interface components {
             }[];
             confirmedTotal: components["schemas"]["Money"];
             balanceDue: components["schemas"]["Money"];
+            taxTotal?: components["schemas"]["Money"];
+            /** @description Terms agreed at booking (no personal data) */
+            agreedTerms?: components["schemas"]["AgreedTerms"];
         };
         AsyncOperationResponse: {
             operationId: components["schemas"]["UUID"];
@@ -2354,6 +2572,10 @@ export interface components {
             children: number;
             specialRequests?: string | null;
             discountMinor?: number;
+            /** @description Pinned policy version */
+            policyVersionId?: components["schemas"]["UUID"];
+            agreedTerms?: components["schemas"]["AgreedTerms"];
+            taxBreakdown?: components["schemas"]["TaxBreakdownLine"][];
             assignments: {
                 allocationId: components["schemas"]["UUID"];
                 roomLineId: components["schemas"]["UUID"];
@@ -2476,6 +2698,8 @@ export interface components {
             primaryGuestId?: components["schemas"]["UUID"];
             /** @description 409 VERSION_CONFLICT when stale */
             version?: number;
+            /** @description Explicitly re-pin the reservation to the policy that applies to new bookings now (audited as reservation.terms_changed). Prices are kept unless `reprice` is also true. */
+            applyCurrentPolicy?: boolean;
         };
         ReasonRequest: {
             reason: string;
@@ -2615,6 +2839,20 @@ export interface components {
             paid?: components["schemas"]["Money"];
             /** @description Backend extra */
             balanceDue?: components["schemas"]["Money"];
+            /**
+             * Format: uuid
+             * @description Policy in force at issue; null for invoices issued before policy versioning
+             */
+            policyVersionId?: string | null;
+            /** @description How the number was formed; null for invoices issued before policy versioning */
+            numbering?: null | {
+                prefix: string;
+                minDigits: number;
+                /** @description Per-property sequence; continues across numbering changes */
+                sequence: number;
+            };
+            /** @description Net taxable room amount and tax by mode and rate at issue; null for invoices issued before policy versioning */
+            taxBreakdown?: null | components["schemas"]["TaxBreakdownLine"][];
         };
         ReceiptDetail: {
             receiptId: components["schemas"]["UUID"];
@@ -2874,6 +3112,269 @@ export interface components {
             pendingHolds?: number;
             lowStockMaterials?: number;
         };
+        PolicyTaxRule: {
+            /**
+             * @description exclusive adds tax to the price; inclusive extracts it from the price
+             * @enum {string}
+             */
+            mode: "exclusive" | "inclusive";
+            rateBps: number;
+            /** @enum {string} */
+            rounding: "per_night_half_away_from_zero";
+        };
+        PolicyCutoff: {
+            daysBeforeArrival: number;
+            /** @description Property-local wall-clock time */
+            localTime: string;
+        };
+        PolicyFee: {
+            /**
+             * @description first_night retains the arrival night's room and tax charges on every room; percent_of_room_total and fixed post one fee charge
+             * @enum {string}
+             */
+            kind: "none" | "first_night" | "percent_of_room_total" | "fixed";
+            /** @description percent_of_room_total only (of room charges net of discounts, excluding tax) */
+            bps?: number;
+            /** @description fixed only, per booking, in the property currency */
+            amountMinor?: number;
+        };
+        PolicyCancellationRule: {
+            /** @description Null: feeBeforeCutoff always applies. The cutoff instant itself counts as after the cutoff. */
+            cutoff: null | components["schemas"]["PolicyCutoff"];
+            feeBeforeCutoff: components["schemas"]["PolicyFee"];
+            feeAfterCutoff: components["schemas"]["PolicyFee"];
+        };
+        PolicyNoShowRule: {
+            /** @description Property-local time on the arrival date */
+            earliestLocalTime: string;
+            fee: components["schemas"]["PolicyFee"];
+        };
+        PolicyInvoiceRule: {
+            prefix: string;
+            minDigits: number;
+        };
+        PolicyRules: {
+            tax: components["schemas"]["PolicyTaxRule"];
+            cancellation: components["schemas"]["PolicyCancellationRule"];
+            noShow: components["schemas"]["PolicyNoShowRule"];
+            invoice: components["schemas"]["PolicyInvoiceRule"];
+        };
+        PolicyVersion: {
+            policyVersionId: components["schemas"]["UUID"];
+            propertyId: components["schemas"]["UUID"];
+            /** @description Assigned at publication; the legacy baseline is 1 */
+            versionNo: number | null;
+            /** @enum {string} */
+            status: "draft" | "published";
+            /**
+             * @description Position on the published timeline now (independent of activation)
+             * @enum {string}
+             */
+            state: "draft" | "scheduled" | "current" | "superseded";
+            /** @description Reproduces the POC defaults by reading live property settings (taxRateBps, noShowCutoffTime) */
+            isLegacy: boolean;
+            rules: components["schemas"]["PolicyRules"];
+            /** @description Draft revision for the precondition on edits and publication */
+            revision: number;
+            /** Format: uuid */
+            basedOnVersionId?: string | null;
+            /**
+             * Format: date-time
+             * @description UTC instant; null for drafts
+             */
+            effectiveFrom: string | null;
+            /**
+             * Format: date
+             * @description Property-local business date of effectiveFrom; null for drafts and the legacy baseline
+             */
+            effectiveDate: string | null;
+            /** Format: date-time */
+            publishedAt: string | null;
+            /** @description Publisher email */
+            publishedBy?: string | null;
+            publishReason?: string | null;
+            signOffReference?: string | null;
+            createdAt: components["schemas"]["Timestamp"];
+            updatedAt: components["schemas"]["Timestamp"];
+        };
+        PolicyOverview: {
+            propertyId: components["schemas"]["UUID"];
+            timeZone: string;
+            activation: {
+                enabled: boolean;
+                updatedAt: components["schemas"]["Timestamp"];
+                updatedBy: string | null;
+            };
+            appliesToNewBookings: components["schemas"]["PolicyVersion"];
+            current: components["schemas"]["PolicyVersion"];
+            scheduled: components["schemas"]["PolicyVersion"][];
+            draft: null | components["schemas"]["PolicyVersion"];
+            legacyVersionId: components["schemas"]["UUID"];
+            evaluatedAt: components["schemas"]["Timestamp"];
+        };
+        CreatePolicyDraftRequest: {
+            basedOnVersionId?: components["schemas"]["UUID"];
+            rules?: components["schemas"]["PolicyRules"];
+        };
+        UpdatePolicyDraftRequest: {
+            revision: number;
+            rules: components["schemas"]["PolicyRules"];
+        };
+        PublishPolicyRequest: {
+            revision: number;
+            /** @description UTC instant; not with effectiveDate */
+            effectiveFrom?: components["schemas"]["Timestamp"];
+            /** @description Takes effect at the property-local midnight starting this date */
+            effectiveDate?: components["schemas"]["BusinessDate"];
+            reason: string;
+            /** @description Link to the approval in the sign-off register */
+            signOffReference?: string;
+        };
+        PolicyActivationRequest: {
+            enabled: boolean;
+            reason: string;
+        };
+        /** @description Give exactly one of nightlyRateMinor or roomTypeId (its base rate is used). */
+        PolicyPreviewRequest: {
+            arrival: components["schemas"]["BusinessDate"];
+            departure: components["schemas"]["BusinessDate"];
+            /** @default 1 */
+            rooms: number;
+            nightlyRateMinor?: number;
+            roomTypeId?: components["schemas"]["UUID"];
+            compareToVersionId?: components["schemas"]["UUID"];
+        };
+        PolicyPreviewOutcome: {
+            policyVersionId: components["schemas"]["UUID"];
+            versionNo: number | null;
+            isLegacy: boolean;
+            roomTotal: components["schemas"]["Money"];
+            taxTotal: components["schemas"]["Money"];
+            grandTotal: components["schemas"]["Money"];
+            taxBreakdown: components["schemas"]["TaxBreakdownLine"][];
+            /** Format: date-time */
+            freeCancellationUntil: string | null;
+            cancellationFeeBeforeCutoff: components["schemas"]["Money"];
+            cancellationFeeAfterCutoff: components["schemas"]["Money"];
+            noShowFrom: components["schemas"]["Timestamp"];
+            noShowFee: components["schemas"]["Money"];
+            nextInvoiceNumber: string;
+        };
+        PolicyPreview: {
+            sample: {
+                arrival: components["schemas"]["BusinessDate"];
+                departure: components["schemas"]["BusinessDate"];
+                nights: number;
+                rooms: number;
+                nightlyRate: components["schemas"]["Money"];
+            };
+            draft: components["schemas"]["PolicyPreviewOutcome"];
+            compareTo: components["schemas"]["PolicyPreviewOutcome"];
+        };
+        PolicyHistoryItem: {
+            eventId: components["schemas"]["UUID"];
+            /** @enum {string} */
+            action: "published" | "activation_enabled" | "activation_disabled";
+            /** Format: uuid */
+            policyVersionId: string | null;
+            versionNo: number | null;
+            /** Format: uuid */
+            previousVersionId: string | null;
+            previousVersionNo: number | null;
+            /** Format: date-time */
+            effectiveFrom: string | null;
+            reason: string;
+            signOffReference: string | null;
+            actorEmail: string | null;
+            occurredAt: components["schemas"]["Timestamp"];
+        };
+        PolicyHistoryList: {
+            items: components["schemas"]["PolicyHistoryItem"][];
+            nextCursor: string | null;
+        };
+        TaxBreakdownLine: {
+            mode: null | ("exclusive" | "inclusive");
+            rateBps: number | null;
+            /** @description Room amount net of discounts and credits, excluding tax */
+            taxable: components["schemas"]["Money"];
+            tax: components["schemas"]["Money"];
+            /** @description True for amounts without recorded tax inputs (manual postings, nights priced before policy versioning) */
+            unattributed: boolean;
+        };
+        /** @description Guest-visible terms pinned at quote time, with the instants for the stay's current arrival. */
+        AgreedTerms: {
+            policyVersionId: components["schemas"]["UUID"];
+            versionNo: number;
+            legacy: boolean;
+            /** @description Reconstructed during migration for bookings made before terms were recorded */
+            backfilled?: boolean;
+            timeZone: string;
+            tax: components["schemas"]["PolicyTaxRule"];
+            cancellation: components["schemas"]["PolicyCancellationRule"];
+            noShow: components["schemas"]["PolicyNoShowRule"];
+            /**
+             * Format: date-time
+             * @description Cancellation cutoff instant (UTC); null without a cutoff
+             */
+            freeCancellationUntil: string | null;
+            noShowFrom: components["schemas"]["Timestamp"];
+        };
+        /** @description Requires `reservations.policy_override`. A fee can be reduced or waived but never increased; a retained night can only be kept or waived. */
+        PolicyOverride: {
+            feeAmountMinor?: number;
+            /** @description Cancellation: apply the before-cutoff fee. No-show: allow recording before earliestLocalTime on the arrival date. */
+            ignoreCutoff?: boolean;
+            reason: string;
+        };
+        PolicyCommandRequest: {
+            reason: string;
+            /** @description Fee shown to the user (from the policy assessment); 409 POLICY_FEE_CHANGED if it differs now */
+            expectedFeeMinor?: number;
+            override?: components["schemas"]["PolicyOverride"];
+        };
+        PolicyAssessment: {
+            /** @enum {string} */
+            action: "cancel" | "no_show";
+            reservationId: components["schemas"]["UUID"];
+            reservationStatus: components["schemas"]["ReservationStatus"];
+            allowed: boolean;
+            blockedBy: null | {
+                code: string;
+                detail: string;
+            };
+            policyVersionId: components["schemas"]["UUID"];
+            versionNo: number | null;
+            isLegacy: boolean;
+            evaluatedAt: components["schemas"]["Timestamp"];
+            timeZone: string;
+            /**
+             * Format: date-time
+             * @description Cancellation cutoff or no-show earliest instant (UTC)
+             */
+            cutoffAt: string | null;
+            beforeCutoff: boolean | null;
+            fee: {
+                /** @enum {string} */
+                kind: "none" | "first_night" | "percent_of_room_total" | "fixed";
+                /** @enum {string} */
+                method: "none" | "retained_nights" | "fee_charge";
+                amount: components["schemas"]["Money"];
+            };
+            estimatedCredits: components["schemas"]["Money"];
+            /** @description Negative when collected money (for example a deposit) exceeds what remains due; refund through the billing refund operation */
+            estimatedBalanceAfter: components["schemas"]["Money"];
+            roomsReleased: {
+                roomId: components["schemas"]["UUID"];
+                roomNumber: string;
+                startDate: components["schemas"]["BusinessDate"];
+                endDate: components["schemas"]["BusinessDate"];
+            }[];
+            override: {
+                permitted: boolean;
+                cutoffOverridable: boolean;
+                feeReducible: boolean;
+            };
+        };
     };
     responses: {
         /** @description Malformed request or missing Idempotency-Key */
@@ -2939,6 +3440,33 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
+        /** @description Missing permission (for example `policies.publish`) */
+        PolicyForbidden: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description Stale draft revision, draft already open, version not a draft, or a conflicting effective date */
+        PolicyConflict: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description Invalid rules or effective date */
+        PolicyUnprocessable: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
         /** @description Throttled (RATE_LIMITED) */
         TooManyRequests: {
             headers: {
@@ -2963,6 +3491,8 @@ export interface components {
         RatePlanId: components["schemas"]["UUID"];
         RuleId: components["schemas"]["UUID"];
         ReservationId: components["schemas"]["UUID"];
+        /** @description Policy version of this property (404 otherwise) */
+        PolicyVersionId: components["schemas"]["UUID"];
         GuestId: components["schemas"]["UUID"];
         FolioId: components["schemas"]["UUID"];
         OperationId: components["schemas"]["UUID"];
@@ -5128,7 +5658,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ReasonRequest"];
+                "application/json": components["schemas"]["PolicyCommandRequest"];
             };
         };
         responses: {
@@ -5262,7 +5792,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ReasonRequest"];
+                "application/json": components["schemas"]["PolicyCommandRequest"];
             };
         };
         responses: {
@@ -5279,6 +5809,316 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["StayConflict"];
+            422: components["responses"]["Unprocessable"];
+        };
+    };
+    getReservationPolicyAssessment: {
+        parameters: {
+            query: {
+                action: "cancel" | "no_show";
+            };
+            header?: never;
+            path: {
+                /** @description Must be in the caller's tenant and assignments (404 otherwise) */
+                propertyId: components["parameters"]["PropertyId"];
+                reservationId: components["parameters"]["ReservationId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Assessment */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PolicyAssessment"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["Unprocessable"];
+        };
+    };
+    getPolicyOverview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Must be in the caller's tenant and assignments (404 otherwise) */
+                propertyId: components["parameters"]["PropertyId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Overview */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PolicyOverview"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    listPolicyHistory: {
+        parameters: {
+            query?: {
+                limit?: components["parameters"]["Limit"];
+                /** @description Opaque `nextCursor` from the previous page */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: never;
+            path: {
+                /** @description Must be in the caller's tenant and assignments (404 otherwise) */
+                propertyId: components["parameters"]["PropertyId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description History page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PolicyHistoryList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["Unprocessable"];
+        };
+    };
+    getPolicyVersion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Must be in the caller's tenant and assignments (404 otherwise) */
+                propertyId: components["parameters"]["PropertyId"];
+                /** @description Policy version of this property (404 otherwise) */
+                versionId: components["parameters"]["PolicyVersionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Version */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PolicyVersion"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    createPolicyDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Must be in the caller's tenant and assignments (404 otherwise) */
+                propertyId: components["parameters"]["PropertyId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["CreatePolicyDraftRequest"];
+            };
+        };
+        responses: {
+            /** @description Draft */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PolicyVersion"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["PolicyConflict"];
+            422: components["responses"]["PolicyUnprocessable"];
+        };
+    };
+    discardPolicyDraft: {
+        parameters: {
+            query: {
+                revision: number;
+            };
+            header?: never;
+            path: {
+                /** @description Must be in the caller's tenant and assignments (404 otherwise) */
+                propertyId: components["parameters"]["PropertyId"];
+                /** @description Policy version of this property (404 otherwise) */
+                versionId: components["parameters"]["PolicyVersionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Discarded */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["PolicyConflict"];
+            422: components["responses"]["Unprocessable"];
+        };
+    };
+    updatePolicyDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Must be in the caller's tenant and assignments (404 otherwise) */
+                propertyId: components["parameters"]["PropertyId"];
+                /** @description Policy version of this property (404 otherwise) */
+                versionId: components["parameters"]["PolicyVersionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdatePolicyDraftRequest"];
+            };
+        };
+        responses: {
+            /** @description Draft */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PolicyVersion"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["PolicyConflict"];
+            422: components["responses"]["PolicyUnprocessable"];
+        };
+    };
+    previewPolicyDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Must be in the caller's tenant and assignments (404 otherwise) */
+                propertyId: components["parameters"]["PropertyId"];
+                /** @description Policy version of this property (404 otherwise) */
+                versionId: components["parameters"]["PolicyVersionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PolicyPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Preview */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PolicyPreview"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["PolicyConflict"];
+            422: components["responses"]["Unprocessable"];
+        };
+    };
+    publishPolicyDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Must be in the caller's tenant and assignments (404 otherwise) */
+                propertyId: components["parameters"]["PropertyId"];
+                /** @description Policy version of this property (404 otherwise) */
+                versionId: components["parameters"]["PolicyVersionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PublishPolicyRequest"];
+            };
+        };
+        responses: {
+            /** @description Published version */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PolicyVersion"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["PolicyForbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["PolicyConflict"];
+            422: components["responses"]["PolicyUnprocessable"];
+        };
+    };
+    setPolicyActivation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Must be in the caller's tenant and assignments (404 otherwise) */
+                propertyId: components["parameters"]["PropertyId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PolicyActivationRequest"];
+            };
+        };
+        responses: {
+            /** @description Overview */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PolicyOverview"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["PolicyForbidden"];
+            404: components["responses"]["NotFound"];
             422: components["responses"]["Unprocessable"];
         };
     };

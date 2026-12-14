@@ -183,14 +183,14 @@ tables.
 ### holds
 - **Purpose:** a short-lived reservation of physical rooms during public checkout, with an immutable price quote.
 - **Keys:** PK `id`; UNIQUE `token_hash` (SHA-256 of the bearer hold token returned to the browser), `(tenant_id, property_id, id)`; composite FK to `properties`.
-- **Columns:** `status` (`active` | `consumed` | `expired` | `released`), `arrival`, `departure` (business dates), `adults`, `children`, `currency`, `quote jsonb` (priced lines and totals), `total_minor`, `expires_at` (UTC; `created_at + hold_minutes`), `reservation_id` (set when consumed), `created_at`.
+- **Columns:** `status` (`active` | `consumed` | `expired` | `released`), `arrival`, `departure` (business dates), `adults`, `children`, `currency`, `quote jsonb` (priced lines and totals), `total_minor`, `expires_at` (UTC; `created_at + hold_minutes`), `reservation_id` (set when consumed), `created_at`, `policy_version_id` (0008; the policy version in effect when the quote was created, inherited by the booking).
 - **RLS:** property.
 - **A** for status and expiry. `quote` is a **D** snapshot that is frozen at hold time and used verbatim at checkout.
 
 ### reservations
 - **Purpose:** a confirmed booking for one or more rooms over one stay.
 - **Keys:** PK `id`; UNIQUE `booking_reference` (for example `HB-7K2M-Q9XD-4TRA`, 60 random bits), `hold_id`, `(tenant_id, property_id, id)`; composite FKs to `properties`, `guests (primary_guest_id)`, `holds`.
-- **Columns:** `source` (`direct_web` | `walk_in` | `phone` | `corporate` | `other`); `status` (`confirmed` | `checked_in` | `checked_out` | `cancelled` | `no_show`); `payment_status` (`unpaid` | `partially_paid` | `paid` | `refunded`); `arrival`, `departure` (business dates; departure exclusive); `adults`, `children`; `currency`; `room_total_minor`, `discount_total_minor`, `fee_total_minor`, `tax_total_minor`, `grand_total_minor`, `original_total_minor`; `discount jsonb`; `notes`; `cancel_reason`; `cancelled_at`, `checked_in_at`, `checked_out_at`, `no_show_at` (UTC); `created_by`; `version` (optimistic concurrency for PATCH).
+- **Columns:** `source` (`direct_web` | `walk_in` | `phone` | `corporate` | `other`); `status` (`confirmed` | `checked_in` | `checked_out` | `cancelled` | `no_show`); `payment_status` (`unpaid` | `partially_paid` | `paid` | `refunded`); `arrival`, `departure` (business dates; departure exclusive); `adults`, `children`; `currency`; `room_total_minor`, `discount_total_minor`, `fee_total_minor`, `tax_total_minor`, `grand_total_minor`, `original_total_minor`; `discount jsonb`; `notes`; `cancel_reason`; `cancelled_at`, `checked_in_at`, `checked_out_at`, `no_show_at` (UTC); `created_by`; `version` (optimistic concurrency for PATCH); `policy_version_id` (0008; pinned policy, composite FK to `policy_versions`); `agreed_terms jsonb` (0008; guest-visible tax, cancellation, and no-show terms agreed at booking; `backfilled: true` for rows that existed before 0008).
 - **RLS:** property.
 - **A** for `status`, dates, and party. **D** for the `*_total_minor` columns, which `recomputeTotals` recomputes from current `nightly_prices`, and for `payment_status`, which `billing.PaymentStatus` recomputes from folio totals after every payment or refund.
 
@@ -258,7 +258,7 @@ tables.
 ### invoices
 - **Purpose:** an issued invoice: a frozen snapshot of a folio at issue time.
 - **Keys:** PK `id`; UNIQUE `(property_id, sequence)`, `(property_id, invoice_number)`, `(tenant_id, property_id, id)`; composite FK to `folios`.
-- **Columns:** `sequence`, `invoice_number` (`INV-000001` per property), `status` (`issued`), `currency`, `charges_minor`, `credits_minor`, `tax_minor`, `total_minor`, `paid_minor`, `balance_minor`, `bill_to jsonb`, `footer_text`, `business_date`, `issued_by`, `issued_at`.
+- **Columns:** `policy_version_id`, `numbering jsonb` (`prefix`, `minDigits`, `sequence`), `tax_breakdown jsonb` (0008; NULL on invoices issued earlier); `sequence`, `invoice_number` (policy prefix + padded per-property sequence; legacy `INV-000001`), `status` (`issued`), `currency`, `charges_minor`, `credits_minor`, `tax_minor`, `total_minor`, `paid_minor`, `balance_minor`, `bill_to jsonb`, `footer_text`, `business_date`, `issued_by`, `issued_at`.
 - **RLS:** property. Append-only.
 - **D** (snapshot of folio totals), but immutable once issued.
 
@@ -378,6 +378,34 @@ tables.
 
 ---
 
+## Operating policies (0008) — module `policy`
+
+See [ADR 0010](adr/0010-versioned-operating-policies.md) and [operating policies](policies/operating-policies.md).
+
+### property_policy_settings
+- **Purpose:** per-property activation switch (`enabled`, default `false`) and the row locked to serialise publication.
+- **Keys:** PK `property_id`; composite FK to `properties`.
+- **RLS:** property. **A.**
+
+### policy_versions
+- **Purpose:** draft and published rule sets (tax, cancellation, no-show, invoice numbering).
+- **Keys:** PK `id`; UNIQUE `(tenant_id, property_id, id)`; partial UNIQUE: one legacy version, one draft, one publication per `effective_from`, unique `version_no` per property.
+- **Columns:** `status` (`draft` | `published`), `is_legacy` (reads live property settings), `rules jsonb`, `revision` (draft precondition), `version_no`, `effective_from` (UTC), `published_at`, `published_by`, `publish_reason`, `sign_off_reference`, `based_on_version_id`.
+- **Rules:** a trigger rejects any update or delete of a published row (`policy_versions_immutable`), and another keeps the published timeline linear (`policy_versions_timeline`). A trigger on `properties` creates the legacy version for each new property.
+- **RLS:** property. **A.**
+
+### policy_publications
+- **Purpose:** append-only history of publications (`published`) and activation changes, with actor, versions, reason, and sign-off reference.
+- **RLS:** property. Append-only.
+
+### reservation_fee_assessments
+- **Purpose:** the cancellation or no-show assessment applied to a reservation, exactly once per kind (UNIQUE `(reservation_id, kind)`).
+- **Columns:** `policy_version_id`, `fee_rule jsonb`, `method` (`none` | `retained_nights` | `fee_charge`), `cutoff_at`, `before_cutoff`, `evaluated_at`, `computed_minor`, `applied_minor` (≤ computed), `fee_overridden`, `cutoff_overridden`, `override_reason` (required with an override), `fee_entry_id` (the posted `fee` charge), `inputs jsonb`, `assessed_by`.
+- **RLS:** property. Append-only. **A.**
+
+### Added columns
+- `nightly_prices.tax_rate_bps`, `tax_mode`, `list_rate_minor`: the inputs that explain each night's tax. NULL for nights priced before 0008 (not reconstructed).
+
 ## Migration bookkeeping
 
 ### schema_migrations
@@ -390,11 +418,11 @@ tables.
 | Global, no RLS | `platform_settings`, `identities`, `permissions`, `sessions`, `simulator_operations`, `schema_migrations` |
 | Tenant, custom policies | `tenants`, `memberships`, `audit_events` |
 | Tenant | `roles`, `role_permissions`, `membership_roles`, `guests`, `guest_preferences`, `idempotency_records`, `units`, `material_categories`, `suppliers`, `materials`, `material_lots`, `outbox_events`, `processed_events`, `notifications` |
-| Property, tenant RLS plus `property_id` | `properties`, `property_assignments`, `buildings`, `floors`, `room_types`, `rooms`, `room_blocks`, `room_state_history`, `rate_plans`, `seasonal_rules`, `holds`, `reservations`, `reservation_guests`, `reservation_lines`, `room_allocations`, `nightly_prices`, `folios`, `payment_operations`, `folio_entries`, `document_sequences`, `invoices`, `invoice_lines`, `receipts`, `departments`, `storage_locations`, `stock_balances`, `stock_movements`, `stock_thresholds` |
+| Property, tenant RLS plus `property_id` | `properties`, `property_assignments`, `buildings`, `floors`, `room_types`, `rooms`, `room_blocks`, `room_state_history`, `rate_plans`, `seasonal_rules`, `property_policy_settings`, `policy_versions`, `policy_publications`, `reservation_fee_assessments`, `holds`, `reservations`, `reservation_guests`, `reservation_lines`, `room_allocations`, `nightly_prices`, `folios`, `payment_operations`, `folio_entries`, `document_sequences`, `invoices`, `invoice_lines`, `receipts`, `departments`, `storage_locations`, `stock_balances`, `stock_movements`, `stock_thresholds` |
 | Also readable by `hotel_platform` (`platform_read`) | `tenants`, `memberships`, `audit_events`, `properties`, `rooms` |
 
 ## Summary: business date vs UTC
 
 | Property-local civil date | UTC instant (`timestamptz`) |
 |---|---|
-| `holds.arrival/departure`, `reservations.arrival/departure`, `room_allocations.stay`, `room_blocks.during`, `seasonal_rules.during`, `nightly_prices.night`, `folio_entries.business_date`, `payment_operations.business_date`, `invoices.business_date`, `invoice_lines.business_date`, `stock_movements.business_date`, `material_lots.expiry_date` | every `*_at` column: `created_at`, `updated_at`, `expires_at`, `checked_in_at`, `checked_out_at`, `cancelled_at`, `no_show_at`, `posted_at`, `issued_at`, `completed_at`, `occurred_at`, `available_at`, `locked_until`, `processed_at`, `superseded_at`, `revoked_at` |
+| `holds.arrival/departure`, `reservations.arrival/departure`, `room_allocations.stay`, `room_blocks.during`, `seasonal_rules.during`, `nightly_prices.night`, `folio_entries.business_date`, `payment_operations.business_date`, `invoices.business_date`, `invoice_lines.business_date`, `stock_movements.business_date`, `material_lots.expiry_date` | every `*_at` column: `created_at`, `updated_at`, `expires_at`, `checked_in_at`, `checked_out_at`, `cancelled_at`, `no_show_at`, `posted_at`, `issued_at`, `completed_at`, `occurred_at`, `effective_from`, `published_at`, `evaluated_at`, `cutoff_at`, `available_at`, `locked_until`, `processed_at`, `superseded_at`, `revoked_at` |

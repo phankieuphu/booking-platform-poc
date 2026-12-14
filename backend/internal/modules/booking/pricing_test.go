@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/rontech/booking-platform-poc/backend/internal/modules/policy"
 	"github.com/rontech/booking-platform-poc/backend/internal/platform/dates"
 )
 
@@ -15,6 +16,10 @@ var (
 )
 
 func d(s string) time.Time { return dates.MustParse(s) }
+
+func exclusive(bps int64) policy.TaxRule {
+	return policy.TaxRule{Mode: policy.TaxExclusive, RateBps: bps, Rounding: policy.RoundingPerNight}
+}
 
 func TestNightlyRateAppliesHighestPriorityMatchingRule(t *testing.T) {
 	rules := []SeasonalRule{
@@ -65,7 +70,7 @@ func TestNightlyRateRespectsRatePlanScopeAndFloorsAtZero(t *testing.T) {
 
 func TestPriceLinesPercentDiscountAndTaxRounding(t *testing.T) {
 	lines := []QuoteLine{{LineNo: 1, RoomTypeID: std, BaseRate: 9999}}
-	priced, totals := PriceLines(lines, d("2026-03-10"), d("2026-03-12"), nil, &Discount{Kind: "percent", Value: 1250}, 825)
+	priced, totals := PriceLines(lines, d("2026-03-10"), d("2026-03-12"), nil, &Discount{Kind: "percent", Value: 1250}, exclusive(825))
 	// 12.5% of 9999 = 1249.875 -> 1250; taxable 8749 * 8.25% = 721.79 -> 722
 	for _, n := range priced[0].Nights {
 		if n.RateMinor != 9999 || n.DiscountMinor != 1250 || n.TaxMinor != 722 {
@@ -79,7 +84,7 @@ func TestPriceLinesPercentDiscountAndTaxRounding(t *testing.T) {
 
 func TestPriceLinesFixedDiscountAllocatesExactly(t *testing.T) {
 	lines := []QuoteLine{{LineNo: 1, RoomTypeID: std, BaseRate: 10000}, {LineNo: 2, RoomTypeID: dlx, BaseRate: 20000}}
-	priced, totals := PriceLines(lines, d("2026-03-10"), d("2026-03-13"), nil, &Discount{Kind: "amount", Value: 1001}, 0)
+	priced, totals := PriceLines(lines, d("2026-03-10"), d("2026-03-13"), nil, &Discount{Kind: "amount", Value: 1001}, exclusive(0))
 	var sum int64
 	for _, l := range priced {
 		for _, n := range l.Nights {
@@ -104,7 +109,7 @@ func TestPriceLinesFixedDiscountAllocatesExactly(t *testing.T) {
 
 func TestPriceLinesFixedDiscountCappedAtRoomTotal(t *testing.T) {
 	_, totals := PriceLines([]QuoteLine{{LineNo: 1, RoomTypeID: std, BaseRate: 5000}}, d("2026-03-10"), d("2026-03-11"), nil,
-		&Discount{Kind: "amount", Value: 999999}, 1000)
+		&Discount{Kind: "amount", Value: 999999}, exclusive(1000))
 	if totals.Discount != 5000 || totals.Tax != 0 || totals.Grand != 0 {
 		t.Fatalf("discount must cap at room total: %+v", totals)
 	}
@@ -127,5 +132,23 @@ func TestDistributeParty(t *testing.T) {
 	}
 	if err := distributeParty([]QuoteLine{{LineNo: 1, RoomTypeID: std}}, types, 2, 1); err == nil {
 		t.Fatal("children cannot exceed capacity")
+	}
+}
+
+func TestPriceLinesInclusiveTaxKeepsGuestPrice(t *testing.T) {
+	inclusive := policy.TaxRule{Mode: policy.TaxInclusive, RateBps: 1000, Rounding: policy.RoundingPerNight}
+	priced, totals := PriceLines([]QuoteLine{{LineNo: 1, RoomTypeID: std, BaseRate: 10000}}, d("2026-03-10"), d("2026-03-13"), nil,
+		&Discount{Kind: "percent", Value: 1000}, inclusive)
+	// 10% off 10,000 = 9,000 gross; tax extracted = 9,000 - round(9,000 * 10000 / 11000) = 9,000 - 8,182 = 818.
+	for _, n := range priced[0].Nights {
+		if n.ListRateMinor != 10000 || n.DiscountMinor != 1000 || n.TaxMinor != 818 || n.RateMinor != 9182 || n.TaxMode != policy.TaxInclusive {
+			t.Fatalf("unexpected night %+v", n)
+		}
+		if n.RateMinor-n.DiscountMinor+n.TaxMinor != 9000 {
+			t.Fatalf("guest price changed: %+v", n)
+		}
+	}
+	if totals.Grand != 27000 || totals.Tax != 3*818 || totals.Room-totals.Discount != 3*8182 {
+		t.Fatalf("unexpected totals %+v", totals)
 	}
 }
