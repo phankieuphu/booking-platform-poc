@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "generate:api": "openapi-typescript ../api/openapi.yaml -o src/lib/api/openapi.generated.ts"
+    "generate:api": "openapi-typescript ../api/openapi.yaml -o src/lib/api/openapi.generated.ts",
+    "check:api": "npm run -s generate:api && git diff --exit-code -- src/lib/api/openapi.generated.ts && tsc --noEmit"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "^1.1.14",
@@ -29,6 +30,7 @@
     "tailwind-merge": "^3.3.0"
   },
   "devDependencies": {
+    "@playwright/test": "1.57",
     "@tailwindcss/postcss": "^4.1.7",
     "@testing-library/jest-dom": "^6.6.3",
     "@testing-library/react": "^16.3.0",

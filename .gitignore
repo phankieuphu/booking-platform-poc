@@ -18,3 +18,10 @@ coverage/
 
 # Agent worktrees
 .claude/worktrees/
+
+# Playwright output
+playwright-report/
+test-results/
+
+# TypeScript incremental build info
+*.tsbuildinfo
