@@ -26,6 +26,12 @@ function getDateRange(from: string, to: string): string[] {
   return days;
 }
 
+/** Unconfirmed holds have no reservation, booking reference, or guest name yet. */
+function allocationLabel(a: CalendarAllocationInterval): string {
+  if (a.guestName) return a.guestName;
+  return a.status === "hold" ? "Pending hold" : (a.bookingReference ?? "Reservation");
+}
+
 function findAllocationOnDate(
   allocations: CalendarAllocationInterval[],
   date: string,
@@ -182,7 +188,7 @@ export function RoomCalendarView({
                         className="border-r border-border/50 p-1 align-top last:border-r-0"
                       >
                         <div className="flex min-h-[40px] flex-col gap-1">
-                          {alloc && (
+                          {alloc && alloc.reservationId ? (
                             <Link
                               href={`/hotel/reservations/${alloc.reservationId}`}
                               className={cn(
@@ -193,11 +199,18 @@ export function RoomCalendarView({
                                     ? "bg-amber-500"
                                     : "bg-sky-600",
                               )}
-                              title={`${alloc.guestName} (${alloc.bookingReference}) · ${alloc.startDate} to ${alloc.endDate}`}
+                              title={`${allocationLabel(alloc)}${alloc.bookingReference ? ` (${alloc.bookingReference})` : ""} · ${alloc.startDate} to ${alloc.endDate}`}
                             >
-                              {alloc.guestName}
+                              {allocationLabel(alloc)}
                             </Link>
-                          )}
+                          ) : alloc ? (
+                            <span
+                              className="block truncate rounded-xs bg-amber-500 px-1.5 py-1 text-[11px] font-medium text-white"
+                              title={`${allocationLabel(alloc)} · ${alloc.startDate} to ${alloc.endDate}`}
+                            >
+                              {allocationLabel(alloc)}
+                            </span>
+                          ) : null}
                           {op && (
                             <div
                               className={cn(
@@ -273,15 +286,24 @@ export function RoomCalendarView({
                       className="flex items-center justify-between gap-2 rounded-md border border-border bg-secondary/30 px-3 py-2"
                     >
                       <div>
-                        <Link
-                          href={`/hotel/reservations/${a.reservationId}`}
-                          className="font-medium text-primary hover:underline"
-                        >
-                          {a.guestName}
-                        </Link>
+                        {a.reservationId ? (
+                          <Link
+                            href={`/hotel/reservations/${a.reservationId}`}
+                            className="font-medium text-primary hover:underline"
+                          >
+                            {allocationLabel(a)}
+                          </Link>
+                        ) : (
+                          <span className="font-medium">{allocationLabel(a)}</span>
+                        )}
                         <div className="text-xs text-muted-foreground">
-                          <span className="font-mono">{a.bookingReference}</span>{" "}
-                          · {formatBusinessDate(a.startDate)} →{" "}
+                          {a.bookingReference && (
+                            <>
+                              <span className="font-mono">{a.bookingReference}</span>{" "}
+                              ·{" "}
+                            </>
+                          )}
+                          {formatBusinessDate(a.startDate)} →{" "}
                           {formatBusinessDate(a.endDate)}
                         </div>
                       </div>

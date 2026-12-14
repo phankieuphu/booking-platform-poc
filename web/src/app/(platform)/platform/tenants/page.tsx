@@ -16,7 +16,7 @@ import { Input, SelectInput } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
-const DEFAULTS = { q: "", status: "", sort: "created_desc", cursor: "" };
+const DEFAULTS = { q: "", status: "", sort: "-createdAt", cursor: "" };
 
 function PlatformTenantsContent() {
   const { values, setFilters, resetFilters } = useUrlFilters(DEFAULTS);
@@ -24,8 +24,8 @@ function PlatformTenantsContent() {
 
   const queryParams = {
     q: values.q || undefined,
-    status: values.status || undefined,
-    sort: values.sort || undefined,
+    status: (values.status || undefined) as NonNullable<Parameters<typeof api.listPlatformTenants>[0]>["status"],
+    sort: (values.sort || undefined) as NonNullable<Parameters<typeof api.listPlatformTenants>[0]>["sort"],
     cursor: values.cursor || undefined,
     limit: 20,
   };
@@ -81,7 +81,6 @@ function PlatformTenantsContent() {
           >
             <option value="">All statuses</option>
             <option value="active">Active</option>
-            <option value="onboarding">Onboarding</option>
             <option value="suspended">Suspended</option>
           </SelectInput>
         </div>
@@ -97,9 +96,9 @@ function PlatformTenantsContent() {
               setFilters({ sort: e.target.value });
             }}
           >
-            <option value="created_desc">Newest first</option>
-            <option value="created_asc">Oldest first</option>
-            <option value="name_asc">Name (A–Z)</option>
+            {/* Values must match the API enum for ?sort (see api/openapi.yaml). */}
+            <option value="-createdAt">Newest first</option>
+            <option value="name">Name (A–Z)</option>
           </SelectInput>
         </div>
         {(values.q || values.status || values.cursor) && (

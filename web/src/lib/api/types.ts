@@ -94,8 +94,8 @@ export interface PlatformTenantSummary {
 }
 
 export interface PlatformTenantDetail extends PlatformTenantSummary {
-  supportEmail?: string;
-  brandingPrimaryColor?: string;
+  supportEmail?: string | null;
+  brandingPrimaryColor?: string | null;
   properties: PlatformPropertySummary[];
 }
 
@@ -132,7 +132,7 @@ export interface PlatformSettings {
   lookupRateLimitPerMinute: number;
   allowNewTenantRegistrations: boolean;
   maintenanceBanner?: string | null;
-  updatedAt?: IsoTimestamp;
+  updatedAt?: IsoTimestamp | null;
 }
 
 // ============================================================================
@@ -268,15 +268,15 @@ export interface SeasonalRule {
   name: string;
   startDate: BusinessDate;
   endDate: BusinessDate;
-  adjustmentType: "fixed_minor" | "percentage";
+  adjustmentType: "fixed_minor" | "percentage" | "override_minor";
   adjustmentValue: number;
 }
 
 export interface CalendarAllocationInterval {
   allocationId: UUID;
-  reservationId: UUID;
-  bookingReference: string;
-  guestName: string;
+  reservationId: UUID | null; // null for unconfirmed holds
+  bookingReference: string | null;
+  guestName: string | null;
   status: ReservationStatus;
   startDate: BusinessDate;
   endDate: BusinessDate; // half-open [startDate, endDate)
@@ -392,8 +392,8 @@ export interface CreateHoldResponse {
   departure: BusinessDate;
   lines: HoldQuoteLine[];
   roomSubtotal: Money;
-  feesTotal: Money;
-  taxTotal: Money;
+  feesTotal: Money | null;
+  taxTotal: Money | null;
   grandTotal: Money;
 }
 
@@ -496,7 +496,7 @@ export interface ReservationSummary {
   departure: BusinessDate;
   primaryGuestId: UUID;
   primaryGuestName: string;
-  primaryGuestEmail?: string;
+  primaryGuestEmail?: string | null;
   roomCount: number;
   roomNumbers: string[];
   confirmedTotal: Money;
@@ -545,10 +545,10 @@ export interface CreateStaffReservationRequest {
 
 export interface GuestSummary {
   guestId: UUID;
-  propertyId: UUID;
+  propertyId: UUID | null;
   firstName: string;
   lastName: string;
-  email: string;
+  email: string | null;
   phone?: string | null;
   preferences?: string | null;
   stayCount: number;
@@ -611,7 +611,7 @@ export interface StockBalance {
   updatedAt: IsoTimestamp;
 }
 
-export type StockMovementType = "receipt" | "consumption" | "transfer" | "adjustment";
+export type StockMovementType = "receipt" | "consumption" | "transfer" | "adjustment" | "waste";
 
 export interface StockMovement {
   movementId: UUID;
@@ -716,7 +716,7 @@ export interface InvoiceSummary {
   issuedAt: IsoTimestamp;
   businessDate: BusinessDate;
   total: Money;
-  taxTotal: Money;
+  taxTotal: Money | null;
   status: "issued" | "voided";
 }
 
@@ -793,11 +793,11 @@ export interface ReportPeriodRow {
   sellableRoomNights: number;
   outOfServiceRoomNights: number;
   occupancyRate: number | null; // null if sellableRoomNights === 0
-  lodgingRevenue: Money; // posted room charges net of discounts & room credits
-  feesTotal: Money;
-  taxTotal: Money;
-  paymentsCollected: Money;
-  cashRefunds: Money;
+  lodgingRevenue: Money | null; // posted room charges net of discounts & room credits
+  feesTotal: Money | null;
+  taxTotal: Money | null;
+  paymentsCollected: Money | null;
+  cashRefunds: Money | null;
   adr: Money | null; // lodgingRevenue / occupiedRoomNights (null if 0)
   revpar: Money | null; // lodgingRevenue / sellableRoomNights (null if 0)
 }
@@ -815,11 +815,11 @@ export interface PropertyReportResponse {
     sellableRoomNights: number;
     outOfServiceRoomNights: number;
     occupancyRate: number | null;
-    lodgingRevenue: Money;
-    feesTotal: Money;
-    taxTotal: Money;
-    paymentsCollected: Money;
-    cashRefunds: Money;
+    lodgingRevenue: Money | null;
+    feesTotal: Money | null;
+    taxTotal: Money | null;
+    paymentsCollected: Money | null;
+    cashRefunds: Money | null;
     adr: Money | null;
     revpar: Money | null;
   };

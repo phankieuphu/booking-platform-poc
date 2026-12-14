@@ -56,8 +56,9 @@ export default function HotelSettingsPage() {
         legalName: legalName.trim(),
         supportEmail: supportEmail.trim(),
         brandPrimaryColor,
-        logoUrl: logoUrl.trim() || null,
-        invoiceFooterText: invoiceFooterText.trim() || null,
+        // Send "" (not null) to clear: the API treats null as "leave unchanged".
+        logoUrl: logoUrl.trim(),
+        invoiceFooterText: invoiceFooterText.trim(),
         defaultHoldMinutes: Number(defaultHoldMinutes),
       }),
     onSuccess: (updated) => {

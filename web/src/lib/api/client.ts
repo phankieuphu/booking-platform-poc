@@ -55,12 +55,17 @@ import type {
   StaffMember,
   StockBalance,
   StockMovement,
+  StockMovementType,
   StorageLocation,
   Supplier,
   TenantSettings,
   UpdateStaffRequest,
   UUID,
 } from "@/lib/api/types";
+import type { components } from "@/lib/api/openapi.generated";
+
+// PATCH payloads come straight from the generated contract: null is not "clear" (the API ignores it).
+type Schemas = components["schemas"];
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "/api/v1";
 const UNSAFE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
@@ -252,8 +257,8 @@ export const api = {
   // Platform Administration
   listPlatformTenants(params?: {
     q?: string;
-    status?: string;
-    sort?: string;
+    status?: "active" | "suspended";
+    sort?: "name" | "-createdAt";
     cursor?: string;
     limit?: number;
   }) {
@@ -267,7 +272,7 @@ export const api = {
   listPlatformProperties(params?: {
     tenantId?: UUID;
     q?: string;
-    published?: string;
+    published?: "true" | "false";
     cursor?: string;
     limit?: number;
   }) {
@@ -291,7 +296,7 @@ export const api = {
   getPlatformSettings() {
     return apiRequest<PlatformSettings>("/platform/settings");
   },
-  updatePlatformSettings(payload: Partial<PlatformSettings>) {
+  updatePlatformSettings(payload: Schemas["PlatformSettingsUpdate"]) {
     return apiRequest<PlatformSettings>("/platform/settings", {
       method: "PATCH",
       body: payload,
@@ -302,13 +307,13 @@ export const api = {
   getTenantSettings() {
     return apiRequest<TenantSettings>("/tenant/settings");
   },
-  updateTenantSettings(payload: Partial<TenantSettings>) {
+  updateTenantSettings(payload: Schemas["TenantSettingsUpdate"]) {
     return apiRequest<TenantSettings>("/tenant/settings", {
       method: "PATCH",
       body: payload,
     });
   },
-  listStaff(params?: { q?: string; status?: string; cursor?: string; limit?: number }) {
+  listStaff(params?: { q?: string; status?: "active" | "disabled" | "invited"; cursor?: string; limit?: number }) {
     return apiRequest<PaginatedResponse<StaffMember>>(
       `/tenant/staff${buildQuery(params)}`,
     );
@@ -546,7 +551,7 @@ export const api = {
       status?: string;
       arrivalFrom?: BusinessDate;
       arrivalTo?: BusinessDate;
-      sort?: string;
+      sort?: "arrival" | "-arrival" | "departure" | "-departure";
       cursor?: string;
       limit?: number;
     },
@@ -673,7 +678,7 @@ export const api = {
   updateGuest(
     propertyId: UUID,
     guestId: UUID,
-    payload: Partial<Pick<GuestSummary, "firstName" | "lastName" | "email" | "phone" | "preferences">>,
+    payload: Schemas["GuestUpdate"],
   ) {
     return apiRequest<GuestSummary>(
       `/properties/${propertyId}/guests/${guestId}`,
@@ -742,7 +747,7 @@ export const api = {
   },
   listStockMovements(
     propertyId: UUID,
-    params?: { materialId?: UUID; movementType?: string; cursor?: string; limit?: number },
+    params?: { materialId?: UUID; movementType?: StockMovementType; cursor?: string; limit?: number },
   ) {
     return apiRequest<PaginatedResponse<StockMovement>>(
       `/properties/${propertyId}/stock-movements${buildQuery(params)}`,
@@ -763,7 +768,7 @@ export const api = {
   // Billing, Folios, Invoices, Payments, Refunds, Receipts
   listFolios(
     propertyId: UUID,
-    params?: { q?: string; status?: string; cursor?: string; limit?: number },
+    params?: { q?: string; status?: "open" | "settled" | "closed"; cursor?: string; limit?: number },
   ) {
     return apiRequest<PaginatedResponse<FolioSummary>>(
       `/properties/${propertyId}/folios${buildQuery(params)}`,

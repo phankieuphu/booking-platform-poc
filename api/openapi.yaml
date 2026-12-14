@@ -2214,6 +2214,7 @@ components:
                 type: array
                 items:
                   type: object
+                  required: [allocationId, reservationId, bookingReference, guestName, status, startDate, endDate]
                   properties:
                     allocationId: { $ref: '#/components/schemas/UUID' }
                     reservationId: { type: ['string', 'null'], format: uuid, description: "null for holds" }
@@ -2226,6 +2227,7 @@ components:
                 type: array
                 items:
                   type: object
+                  required: [intervalId, status, startDate, endDate, reason]
                   properties:
                     intervalId: { $ref: '#/components/schemas/UUID' }
                     status: { type: string, enum: [maintenance, out_of_service] }
@@ -2297,6 +2299,7 @@ components:
                 type: array
                 items:
                   type: object
+                  required: [businessDate, rate, tax]
                   properties: { businessDate: { $ref: '#/components/schemas/BusinessDate' }, rate: { $ref: '#/components/schemas/Money' }, tax: { $ref: '#/components/schemas/Money' } }
               totalPerRoom: { $ref: '#/components/schemas/Money' }
               amenities: { type: array, items: { type: string } }
@@ -2422,7 +2425,7 @@ components:
         arrival: { $ref: '#/components/schemas/BusinessDate' }
         departure: { $ref: '#/components/schemas/BusinessDate' }
         guestName: { type: string, description: "First name and last initial" }
-        roomSummary: { type: array, items: { type: object, properties: { roomTypeName: { type: string }, quantity: { type: integer } } } }
+        roomSummary: { type: array, items: { type: object, required: [roomTypeName, quantity], properties: { roomTypeName: { type: string }, quantity: { type: integer } } } }
         confirmedTotal: { $ref: '#/components/schemas/Money' }
         balanceDue: { $ref: '#/components/schemas/Money' }
     AsyncOperationResponse:
@@ -2496,6 +2499,7 @@ components:
               type: array
               items:
                 type: object
+                required: [eventId, action, actorEmail, reason, occurredAt]
                 properties:
                   eventId: { $ref: '#/components/schemas/UUID' }
                   action: { type: string }
@@ -2605,7 +2609,7 @@ components:
     # Guests
     GuestSummary:
       type: object
-      required: [guestId, firstName, lastName, stayCount, createdAt]
+      required: [guestId, propertyId, firstName, lastName, email, stayCount, createdAt]
       properties:
         guestId: { $ref: '#/components/schemas/UUID' }
         propertyId: { type: ['string', 'null'], format: uuid }
@@ -2718,6 +2722,7 @@ components:
               type: array
               items:
                 type: object
+                required: [lineId, description, businessDate, quantity, unitAmount, lineTotal]
                 properties:
                   lineId: { $ref: '#/components/schemas/UUID' }
                   description: { type: string }

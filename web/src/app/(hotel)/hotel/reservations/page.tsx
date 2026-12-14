@@ -44,7 +44,7 @@ const DEFAULTS = {
   status: "",
   arrivalFrom: "",
   arrivalTo: "",
-  sort: "arrival_asc",
+  sort: "arrival",
   cursor: "",
 };
 
@@ -80,7 +80,7 @@ function HotelReservationsContent() {
     status: values.status || undefined,
     arrivalFrom: values.arrivalFrom || undefined,
     arrivalTo: values.arrivalTo || undefined,
-    sort: values.sort || undefined,
+    sort: (values.sort || undefined) as NonNullable<Parameters<typeof api.listReservations>[1]>["sort"],
     cursor: values.cursor || undefined,
     limit: 20,
   };
@@ -200,7 +200,6 @@ function HotelReservationsContent() {
             }}
           >
             <option value="">All</option>
-            <option value="hold">Hold</option>
             <option value="confirmed">Confirmed</option>
             <option value="checked_in">Checked In</option>
             <option value="checked_out">Checked Out</option>
@@ -243,9 +242,11 @@ function HotelReservationsContent() {
               setFilters({ sort: e.target.value });
             }}
           >
-            <option value="arrival_asc">Arrival (earliest)</option>
-            <option value="arrival_desc">Arrival (latest)</option>
-            <option value="created_desc">Newest booked</option>
+            {/* Values must match the API enum for ?sort (see api/openapi.yaml). */}
+            <option value="arrival">Arrival (earliest)</option>
+            <option value="-arrival">Arrival (latest)</option>
+            <option value="departure">Departure (earliest)</option>
+            <option value="-departure">Departure (latest)</option>
           </SelectInput>
           {(values.q || values.status || values.arrivalFrom || values.arrivalTo) && (
             <Button

@@ -23,7 +23,7 @@ function PlatformPropertiesContent() {
 
   const queryParams = {
     q: values.q || undefined,
-    published: values.published || undefined,
+    published: (values.published || undefined) as NonNullable<Parameters<typeof api.listPlatformProperties>[0]>["published"],
     cursor: values.cursor || undefined,
     limit: 20,
   };

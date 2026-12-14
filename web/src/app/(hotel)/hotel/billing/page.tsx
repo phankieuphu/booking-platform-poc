@@ -27,7 +27,7 @@ function HotelBillingListContent() {
 
   const queryParams = {
     q: values.q || undefined,
-    status: values.status || undefined,
+    status: (values.status || undefined) as NonNullable<Parameters<typeof api.listFolios>[1]>["status"],
     cursor: values.cursor || undefined,
     limit: 20,
   };

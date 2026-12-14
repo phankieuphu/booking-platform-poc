@@ -59,8 +59,9 @@ export default function HotelGuestsPage() {
           firstName: firstName.trim(),
           lastName: lastName.trim(),
           email: email.trim(),
-          phone: phone.trim() || null,
-          preferences: preferences.trim() || null,
+          // "" clears a field; null would be ignored by the API.
+          phone: phone.trim(),
+          preferences: preferences.trim(),
         });
       }
       return api.createGuest(activePropertyId!, {

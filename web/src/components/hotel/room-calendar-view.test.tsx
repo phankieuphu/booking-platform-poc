@@ -68,4 +68,36 @@ describe("RoomCalendarView", () => {
     await user.click(screen.getByRole("button", { name: /^Status$/i }));
     expect(onSelectStatus).toHaveBeenCalledWith(SAMPLE_CALENDAR.rooms[0]);
   });
+
+  it("renders an unconfirmed hold (null reservation fields from the API) without a broken reservation link", () => {
+    const calendar: PropertyCalendarResponse = {
+      ...SAMPLE_CALENDAR,
+      rooms: [
+        {
+          ...SAMPLE_CALENDAR.rooms[0],
+          operationalStatus: "available",
+          operationalIntervals: [],
+          allocations: [
+            {
+              allocationId: "alloc-hold",
+              reservationId: null,
+              bookingReference: null,
+              guestName: null,
+              status: "hold",
+              startDate: "2026-12-14",
+              endDate: "2026-12-15",
+            },
+          ],
+        },
+      ],
+    };
+
+    const { container } = render(<RoomCalendarView calendar={calendar} />);
+
+    expect(screen.getAllByText("Pending hold").length).toBeGreaterThan(0);
+    expect(container.textContent).not.toMatch(/null/);
+    for (const link of container.querySelectorAll("a")) {
+      expect(link.getAttribute("href")).not.toContain("/reservations/null");
+    }
+  });
 });

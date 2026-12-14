@@ -49,7 +49,8 @@ export default function PlatformSettingsPage() {
         defaultHoldMinutes: Number(defaultHoldMinutes),
         lookupRateLimitPerMinute: Number(lookupRateLimitPerMinute),
         allowNewTenantRegistrations,
-        maintenanceBanner: maintenanceBanner.trim() || null,
+        // Send "" (not null) to clear: the API treats null as "leave unchanged".
+        maintenanceBanner: maintenanceBanner.trim(),
       }),
     onSuccess: (updated) => {
       queryClient.setQueryData(queryKeys.platform.settings(), updated);
