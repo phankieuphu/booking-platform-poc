@@ -4,6 +4,7 @@ import {
   diffBusinessDays,
   formatBusinessDate,
   formatCountdown,
+  formatMinorToMajorInput,
   formatMoney,
   formatPercent,
   parseMajorToMinor,
@@ -22,6 +23,13 @@ describe("format utilities", () => {
     expect(parseMajorToMinor("1,250.00", "USD")).toBe(125000);
     expect(parseMajorToMinor("250000", "VND")).toBe(250000);
     expect(parseMajorToMinor("abc", "USD")).toBeNull();
+  });
+
+  it("formats minor units back to major form inputs for standard and zero-decimal currencies", () => {
+    expect(formatMinorToMajorInput(18550, "USD")).toBe("185.50");
+    expect(formatMinorToMajorInput(0, "EUR")).toBe("0.00");
+    expect(formatMinorToMajorInput(15000, "JPY")).toBe("15000");
+    expect(formatMinorToMajorInput(250000, "VND")).toBe("250000");
   });
 
   it("handles property-local business date arithmetic cleanly", () => {

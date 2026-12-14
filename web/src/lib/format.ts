@@ -42,6 +42,12 @@ export function formatMoney(money: Money | null | undefined, locale = "en-US"): 
   }
 }
 
+export function formatMinorToMajorInput(amountMinor: number, currency: string): string {
+  const fractionDigits = getCurrencyFractionDigits(currency);
+  const divisor = Math.pow(10, fractionDigits);
+  return (amountMinor / divisor).toFixed(fractionDigits);
+}
+
 export function parseMajorToMinor(input: string, currency: string): number | null {
   const cleaned = input.trim().replace(/,/g, "");
   if (!cleaned || !/^-?\d+(\.\d+)?$/.test(cleaned)) {

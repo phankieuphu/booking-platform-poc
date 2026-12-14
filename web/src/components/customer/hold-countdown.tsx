@@ -20,16 +20,33 @@ export function HoldCountdown({
 
   useEffect(() => {
     const target = Date.parse(expiresAt);
+    let expiredNotified = false;
+    let timer: number | undefined;
+
     const update = () => {
       const next = Math.max(0, target - Date.now());
       setRemainingMs(next);
       if (next === 0) {
-        onExpire?.();
+        if (timer !== undefined) {
+          window.clearInterval(timer);
+          timer = undefined;
+        }
+        if (!expiredNotified) {
+          expiredNotified = true;
+          onExpire?.();
+        }
       }
     };
+
     update();
-    const timer = window.setInterval(update, 1000);
-    return () => window.clearInterval(timer);
+    if (!expiredNotified) {
+      timer = window.setInterval(update, 1000);
+    }
+    return () => {
+      if (timer !== undefined) {
+        window.clearInterval(timer);
+      }
+    };
   }, [expiresAt, onExpire]);
 
   const expired = remainingMs <= 0;

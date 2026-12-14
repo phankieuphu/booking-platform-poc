@@ -147,25 +147,33 @@ export default function HotelInventoryPage() {
   };
 
   const movementMutation = useMutation({
-    mutationFn: () =>
-      api.createStockMovement(activePropertyId!, {
+    mutationFn: () => {
+      const usesFrom =
+        movementType === "consumption" ||
+        movementType === "transfer" ||
+        movementType === "adjustment";
+      const usesTo = movementType === "receipt" || movementType === "transfer";
+      const usesAttribution = movementType === "consumption";
+
+      return api.createStockMovement(activePropertyId!, {
         movementType,
         materialId,
         quantity: Number(quantity),
-        fromLocationId: fromLocationId || undefined,
-        toLocationId: toLocationId || undefined,
-        departmentId: departmentId || undefined,
-        roomId: roomId || undefined,
+        fromLocationId: usesFrom && fromLocationId ? fromLocationId : undefined,
+        toLocationId: usesTo && toLocationId ? toLocationId : undefined,
+        departmentId: usesAttribution && departmentId ? departmentId : undefined,
+        roomId: usesAttribution && roomId ? roomId : undefined,
         lotCode: lotCode.trim() || undefined,
         expiresOn: expiresOn || undefined,
         reason: reason.trim(),
-      }),
+      });
+    },
     onSuccess: (res) => {
       setMovementOpen(false);
       setReason("");
       setLotCode("");
       setNotice(
-        `Stock movement committed (${res.movementIds.length} entry${res.movementIds.length === 1 ? "" : "ies"}). Balances and low-stock alerts refreshed.`,
+        `Stock movement committed (${res.movementIds.length} ${res.movementIds.length === 1 ? "entry" : "entries"}). Balances and low-stock alerts refreshed.`,
       );
       invalidateInventory();
     },
@@ -551,6 +559,11 @@ export default function HotelInventoryPage() {
                   createSupplierMutation.mutate();
                 }}
               >
+                {createSupplierMutation.error && (
+                  <div className="sm:col-span-2 lg:col-span-5">
+                    <ErrorBanner error={createSupplierMutation.error} />
+                  </div>
+                )}
                 <FormField id="sup-name" label="Supplier name" required>
                   <Input
                     id="sup-name"

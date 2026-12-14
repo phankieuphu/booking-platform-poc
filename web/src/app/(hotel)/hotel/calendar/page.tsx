@@ -39,6 +39,8 @@ function HotelCalendarContent() {
   const [selectedRoom, setSelectedRoom] = useState<CalendarRoomRow | null>(null);
   const [statusValue, setStatusValue] =
     useState<RoomOperationalStatus>("available");
+  const [statusStartDate, setStatusStartDate] = useState("");
+  const [statusEndDate, setStatusEndDate] = useState("");
   const [statusReason, setStatusReason] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -58,13 +60,20 @@ function HotelCalendarContent() {
   });
 
   const statusMutation = useMutation({
-    mutationFn: () =>
-      api.updateRoomStatus(activePropertyId!, selectedRoom!.roomId, {
+    mutationFn: () => {
+      const hasDateRange =
+        statusValue === "maintenance" || statusValue === "out_of_service";
+      return api.updateRoomStatus(activePropertyId!, selectedRoom!.roomId, {
         status: statusValue,
+        startDate: hasDateRange && statusStartDate ? statusStartDate : undefined,
+        endDate: hasDateRange && statusEndDate ? statusEndDate : undefined,
         reason: statusReason.trim() || undefined,
-      }),
+      });
+    },
     onSuccess: () => {
       setSelectedRoom(null);
+      setStatusStartDate("");
+      setStatusEndDate("");
       setStatusReason("");
       setNotice("Room operational state updated.");
       queryClient.invalidateQueries({
@@ -158,6 +167,8 @@ function HotelCalendarContent() {
           onSelectRoomStatus={(room) => {
             setSelectedRoom(room);
             setStatusValue(room.operationalStatus);
+            setStatusStartDate("");
+            setStatusEndDate("");
             setStatusReason("");
             statusMutation.reset();
           }}
@@ -199,6 +210,25 @@ function HotelCalendarContent() {
                 <option value="out_of_service">Out of Service</option>
               </SelectInput>
             </FormField>
+            {(statusValue === "maintenance" ||
+              statusValue === "out_of_service") && (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <FormField id="cal-op-start" label="From business date">
+                  <DateInput
+                    id="cal-op-start"
+                    value={statusStartDate}
+                    onChange={(e) => setStatusStartDate(e.target.value)}
+                  />
+                </FormField>
+                <FormField id="cal-op-end" label="Until business date">
+                  <DateInput
+                    id="cal-op-end"
+                    value={statusEndDate}
+                    onChange={(e) => setStatusEndDate(e.target.value)}
+                  />
+                </FormField>
+              </div>
+            )}
             <FormField id="cal-op-reason" label="Reason">
               <Input
                 id="cal-op-reason"

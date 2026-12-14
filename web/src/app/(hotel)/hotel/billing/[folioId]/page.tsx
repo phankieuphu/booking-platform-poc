@@ -16,6 +16,7 @@ import { api, pollAsyncOperation } from "@/lib/api/client";
 import { queryKeys } from "@/lib/api/query-keys";
 import {
   formatBusinessDate,
+  formatMinorToMajorInput,
   formatMoney,
   formatTimestamp,
   parseMajorToMinor,
@@ -91,6 +92,7 @@ export default function HotelFolioDetailPage() {
   // Document viewer modals
   const [viewingInvoice, setViewingInvoice] = useState<InvoiceDetail | null>(null);
   const [viewingReceipt, setViewingReceipt] = useState<ReceiptDetail | null>(null);
+  const [documentError, setDocumentError] = useState<unknown>(null);
 
   const folioQuery = useQuery({
     queryKey: activePropertyId
@@ -201,7 +203,15 @@ export default function HotelFolioDetailPage() {
       );
       if (res.status === 202) {
         const asyncOp = res.data as AsyncOperationResponse;
-        await pollAsyncOperation(asyncOp.statusUrl);
+        setPendingBanner(
+          `Refund operation ${asyncOp.operationId} accepted — waiting for settlement confirmation…`,
+        );
+        const finalOp = await pollAsyncOperation(asyncOp.statusUrl);
+        if (finalOp.status === "failed") {
+          throw new Error(
+            finalOp.error?.detail ?? "Asynchronous refund failed.",
+          );
+        }
       }
       return res;
     },
@@ -228,13 +238,23 @@ export default function HotelFolioDetailPage() {
   });
 
   const openInvoice = async (invoiceId: string) => {
-    const inv = await api.getInvoice(activePropertyId!, invoiceId);
-    setViewingInvoice(inv);
+    setDocumentError(null);
+    try {
+      const inv = await api.getInvoice(activePropertyId!, invoiceId);
+      setViewingInvoice(inv);
+    } catch (err) {
+      setDocumentError(err);
+    }
   };
 
   const openReceipt = async (receiptId: string) => {
-    const rec = await api.getReceipt(activePropertyId!, receiptId);
-    setViewingReceipt(rec);
+    setDocumentError(null);
+    try {
+      const rec = await api.getReceipt(activePropertyId!, receiptId);
+      setViewingReceipt(rec);
+    } catch (err) {
+      setDocumentError(err);
+    }
   };
 
   if (!activePropertyId) {
@@ -313,7 +333,9 @@ export default function HotelFolioDetailPage() {
                 paymentMutation.reset();
                 paymentIdempotencyKeyRef.current = createIdempotencyKey("pay");
                 const due = Math.max(0, folio.balanceDue.amountMinor);
-                setPayMajor((due / 100).toFixed(2));
+                setPayMajor(
+                  formatMinorToMajorInput(due, folio.balanceDue.currency),
+                );
                 setPayOpen(true);
               }}
             >
@@ -329,6 +351,7 @@ export default function HotelFolioDetailPage() {
       {issueInvoiceMutation.error && (
         <ErrorBanner error={issueInvoiceMutation.error} />
       )}
+      {documentError ? <ErrorBanner error={documentError} /> : null}
 
       {/* Totals */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -474,7 +497,12 @@ export default function HotelFolioDetailPage() {
                               refundIdempotencyKeyRef.current =
                                 createIdempotencyKey("ref");
                               setRefundTarget(p);
-                              setRefundMajor((refundableMinor / 100).toFixed(2));
+                              setRefundMajor(
+                                formatMinorToMajorInput(
+                                  refundableMinor,
+                                  p.amount.currency,
+                                ),
+                              );
                               setRefundReason("");
                             }}
                           >

@@ -75,8 +75,7 @@ export default function HotelGuestsPage() {
       setDialogOpen(false);
       setNotice(editingGuest ? "Guest profile updated." : "Guest profile added.");
       queryClient.invalidateQueries({
-        queryKey: queryKeys.property.guests(tenantId, activePropertyId!, {}),
-        exact: false,
+        queryKey: ["tenant", tenantId, "property", activePropertyId!, "guests"],
       });
     },
   });
