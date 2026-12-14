@@ -1,0 +1,203 @@
+# Manual deployment to AWS (ECS Fargate). Each GitHub environment (staging, production) holds its own
+# variables and protection rules; configure "Required reviewers" on production for manual approval.
+#
+# Environment variables (Settings > Environments > <env> > Variables), taken from `terraform output`:
+#   AWS_REGION            e.g. us-east-1
+#   AWS_DEPLOY_ROLE_ARN   github_deploy_role_arn (trusts only repo:<owner>/<repo>:environment:<env>)
+#   ECS_CLUSTER           ecs_cluster_name
+#   NAME_PREFIX           name_prefix, e.g. hotel-staging (task families and services are <prefix>-api, ...)
+#   ECR_BACKEND_REPO      ecr_backend_repository_url
+#   ECR_WEB_REPO          ecr_web_repository_url
+#   PRIVATE_SUBNET_IDS    comma-separated private_subnet_ids
+#   MIGRATE_SECURITY_GROUP migrate_security_group_id
+#   APP_URL               https://<domain> used for the post-deploy smoke check
+name: Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        type: choice
+        options: [staging, production]
+        required: true
+        default: staging
+
+permissions:
+  contents: read
+  id-token: write # GitHub OIDC -> sts:AssumeRoleWithWebIdentity
+
+concurrency:
+  group: deploy-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy ${{ github.sha }} to ${{ inputs.environment }}
+    # Production deploys only from main.
+    if: inputs.environment != 'production' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    # Environment protection rules (required reviewers, wait timer, branch policy) gate this job.
+    environment:
+      name: ${{ inputs.environment }}
+      url: ${{ vars.APP_URL }}
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      CLUSTER: ${{ vars.ECS_CLUSTER }}
+      PREFIX: ${{ vars.NAME_PREFIX }}
+      TAG: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC, environment-scoped role)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: gha-deploy-${{ inputs.environment }}-${{ github.run_id }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Log in to Amazon ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Check for existing images (ECR tags are immutable)
+        id: existing
+        run: |
+          check() {
+            repo_name="${1#*/}"
+            if aws ecr describe-images --repository-name "$repo_name" --image-ids imageTag="$TAG" >/dev/null 2>&1; then
+              echo "true"
+            else
+              echo "false"
+            fi
+          }
+          echo "backend=$(check '${{ vars.ECR_BACKEND_REPO }}')" >> "$GITHUB_OUTPUT"
+          echo "web=$(check '${{ vars.ECR_WEB_REPO }}')" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push backend image
+        if: steps.existing.outputs.backend != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          build-contexts: api=./api
+          push: true
+          tags: ${{ vars.ECR_BACKEND_REPO }}:${{ github.sha }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,mode=max,scope=backend
+
+      - name: Build and push web image
+        if: steps.existing.outputs.web != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: ./web
+          build-args: API_INTERNAL_ORIGIN=http://api:8080
+          push: true
+          tags: ${{ vars.ECR_WEB_REPO }}:${{ github.sha }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,mode=max,scope=web
+
+      - name: Register task definitions with the new images
+        id: taskdefs
+        # Copies the current Terraform-managed revision of each family, swaps only the image, and registers
+        # a new revision. Secrets, roles and sizing stay owned by Terraform.
+        run: |
+          register() {
+            family="$1"; container="$2"; image="$3"
+            aws ecs describe-task-definition --task-definition "$family" --query taskDefinition --output json \
+              | jq --arg c "$container" --arg i "$image" '
+                  .containerDefinitions |= map(if .name == $c then .image = $i else . end)
+                  | del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities,
+                        .registeredAt, .registeredBy, .deregisteredAt)' > "$RUNNER_TEMP/$family.json"
+            aws ecs register-task-definition --cli-input-json "file://$RUNNER_TEMP/$family.json" \
+              --query taskDefinition.taskDefinitionArn --output text
+          }
+          backend="${{ vars.ECR_BACKEND_REPO }}:$TAG"
+          web="${{ vars.ECR_WEB_REPO }}:$TAG"
+          echo "migrate=$(register "$PREFIX-migrate" migrate "$backend")" >> "$GITHUB_OUTPUT"
+          echo "api=$(register "$PREFIX-api" api "$backend")" >> "$GITHUB_OUTPUT"
+          echo "worker=$(register "$PREFIX-worker" worker "$backend")" >> "$GITHUB_OUTPUT"
+          echo "web=$(register "$PREFIX-web" web "$web")" >> "$GITHUB_OUTPUT"
+
+      - name: Run database migrations (one-off task, migrator role)
+        # Migrations must be backward compatible with the currently running release (expand/contract),
+        # because old api/worker tasks keep serving until the rolling update below completes.
+        run: |
+          subnets="$(echo '${{ vars.PRIVATE_SUBNET_IDS }}' | tr -d ' ')"
+          task_arn="$(aws ecs run-task \
+            --cluster "$CLUSTER" \
+            --task-definition "${{ steps.taskdefs.outputs.migrate }}" \
+            --launch-type FARGATE \
+            --started-by "gha-${{ github.run_id }}" \
+            --network-configuration "awsvpcConfiguration={subnets=[${subnets}],securityGroups=[${{ vars.MIGRATE_SECURITY_GROUP }}],assignPublicIp=DISABLED}" \
+            --query 'tasks[0].taskArn' --output text)"
+          echo "migration task: $task_arn"
+          aws ecs wait tasks-stopped --cluster "$CLUSTER" --tasks "$task_arn"
+          exit_code="$(aws ecs describe-tasks --cluster "$CLUSTER" --tasks "$task_arn" \
+            --query "tasks[0].containers[?name=='migrate'].exitCode | [0]" --output text)"
+          reason="$(aws ecs describe-tasks --cluster "$CLUSTER" --tasks "$task_arn" \
+            --query 'tasks[0].stoppedReason' --output text)"
+          echo "exit code: $exit_code, stopped reason: $reason"
+          if [ "$exit_code" != "0" ]; then
+            echo "::error::Migration failed (exit $exit_code). Services were not updated. See CloudWatch /ecs/$PREFIX/migrate."
+            exit 1
+          fi
+
+      - name: Deploy api
+        run: |
+          aws ecs update-service --cluster "$CLUSTER" --service "$PREFIX-api" \
+            --task-definition "${{ steps.taskdefs.outputs.api }}" >/dev/null
+          aws ecs wait services-stable --cluster "$CLUSTER" --services "$PREFIX-api"
+
+      - name: Deploy worker
+        run: |
+          aws ecs update-service --cluster "$CLUSTER" --service "$PREFIX-worker" \
+            --task-definition "${{ steps.taskdefs.outputs.worker }}" >/dev/null
+          aws ecs wait services-stable --cluster "$CLUSTER" --services "$PREFIX-worker"
+
+      - name: Deploy web
+        run: |
+          aws ecs update-service --cluster "$CLUSTER" --service "$PREFIX-web" \
+            --task-definition "${{ steps.taskdefs.outputs.web }}" >/dev/null
+          aws ecs wait services-stable --cluster "$CLUSTER" --services "$PREFIX-web"
+
+      - name: Verify rollout (no circuit-breaker rollback)
+        # The ECS deployment circuit breaker rolls back automatically if new tasks fail /readyz; a rollback
+        # still ends "stable", so confirm each service now runs the revision we registered.
+        run: |
+          for svc in api worker web; do
+            case "$svc" in
+              api) want="${{ steps.taskdefs.outputs.api }}" ;;
+              worker) want="${{ steps.taskdefs.outputs.worker }}" ;;
+              web) want="${{ steps.taskdefs.outputs.web }}" ;;
+            esac
+            have="$(aws ecs describe-services --cluster "$CLUSTER" --services "$PREFIX-$svc" \
+              --query 'services[0].taskDefinition' --output text)"
+            if [ "$have" != "$want" ]; then
+              echo "::error::$svc is running $have, expected $want (rolled back?)"; exit 1
+            fi
+          done
+
+      - name: Smoke check through the ALB
+        if: vars.APP_URL != ''
+        run: |
+          curl -fsS --retry 10 --retry-delay 5 --retry-all-errors -o /dev/null "${{ vars.APP_URL }}/"
+          curl -fsS --retry 10 --retry-delay 5 --retry-all-errors "${{ vars.APP_URL }}/healthz"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Deploy ${{ inputs.environment }}"
+            echo "- commit: \`$TAG\`"
+            echo "- migrate: \`${{ steps.taskdefs.outputs.migrate }}\`"
+            echo "- api: \`${{ steps.taskdefs.outputs.api }}\`"
+            echo "- worker: \`${{ steps.taskdefs.outputs.worker }}\`"
+            echo "- web: \`${{ steps.taskdefs.outputs.web }}\`"
+            echo ""
+            echo "Rollback: re-run this workflow from the previous good commit (images are tagged by SHA), or"
+            echo "\`aws ecs update-service --service <svc> --task-definition <previous revision>\`."
+          } >> "$GITHUB_STEP_SUMMARY"
