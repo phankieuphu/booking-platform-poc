@@ -202,3 +202,13 @@ GRANT SELECT, INSERT, UPDATE ON folios, payment_operations, document_sequences, 
 -- Posted financial history and issued documents are append-only for the runtime role.
 GRANT SELECT, INSERT ON folio_entries, invoices, invoice_lines, receipts TO hotel_app;
 GRANT SELECT, INSERT, UPDATE ON simulator_operations TO hotel_app;
+
+-- Resolves a payment operation's tenant for the public checkout status endpoint. Only the status
+-- is then read, inside a transaction scoped to that tenant.
+CREATE FUNCTION app_resolve_payment_operation(p_id uuid)
+RETURNS TABLE (tenant_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT o.tenant_id FROM payment_operations o WHERE o.id = p_id
+$$;
+REVOKE ALL ON FUNCTION app_resolve_payment_operation(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app_resolve_payment_operation(uuid) TO hotel_app;

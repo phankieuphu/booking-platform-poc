@@ -1,3 +1,4 @@
+DROP FUNCTION IF EXISTS app_resolve_payment_operation(uuid);
 DROP TABLE IF EXISTS simulator_operations;
 DROP TABLE IF EXISTS idempotency_records;
 DROP TABLE IF EXISTS receipts;
