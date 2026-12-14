@@ -50,10 +50,13 @@ type Day struct {
 	Sellable     int64
 	OutOfService int64
 	Lodging      int64 // room charges minus room-category credits
-	Fees         int64
-	Tax          int64
-	Payments     int64
-	Refunds      int64
+	// OccupiedRevenue and UnoccupiedRevenue split Lodging by occupancy (stay_night basis only).
+	OccupiedRevenue   int64
+	UnoccupiedRevenue int64
+	Fees              int64
+	Tax               int64
+	Payments          int64
+	Refunds           int64
 }
 
 // Totals are summed numerators and denominators for a period.
@@ -66,6 +69,9 @@ type Totals struct {
 	Tax          int64
 	Payments     int64
 	Refunds      int64
+	// OccupiedRevenue and UnoccupiedRevenue are only populated on the stay_night basis.
+	OccupiedRevenue   int64
+	UnoccupiedRevenue int64
 }
 
 // Add accumulates a day.
@@ -78,6 +84,8 @@ func (t *Totals) Add(d Day) {
 	t.Tax += d.Tax
 	t.Payments += d.Payments
 	t.Refunds += d.Refunds
+	t.OccupiedRevenue += d.OccupiedRevenue
+	t.UnoccupiedRevenue += d.UnoccupiedRevenue
 }
 
 // Aggregate sums days into buckets. Days outside every bucket are ignored.
@@ -116,8 +124,17 @@ func abs(v int64) int64 {
 	return v
 }
 
-// ADR is lodging revenue per occupied room night.
+// ADR is lodging revenue per occupied room night (legacy basis).
 func ADR(t Totals) *int64 { return DivRound(t.Lodging, t.Occupied) }
+
+// ADRFor applies the basis: on stay_night the numerator is revenue from occupied nights only, so
+// numerator and denominator count the same population; legacy keeps lodging / occupied.
+func ADRFor(t Totals, basis string) *int64 {
+	if basis == CalcStayNight {
+		return DivRound(t.OccupiedRevenue, t.Occupied)
+	}
+	return ADR(t)
+}
 
 // RevPAR is lodging revenue per sellable room night.
 func RevPAR(t Totals) *int64 { return DivRound(t.Lodging, t.Sellable) }

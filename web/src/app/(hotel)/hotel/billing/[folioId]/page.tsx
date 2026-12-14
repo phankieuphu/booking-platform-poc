@@ -34,6 +34,7 @@ import { useSession } from "@/lib/auth/session-context";
 import { PageHeader, DateInput } from "@/components/shared/page-header";
 import { FormField } from "@/components/shared/form-field";
 import { StatusBadge } from "@/components/shared/status-badge";
+import { TaxBreakdownList } from "@/components/customer/policy-terms-card";
 import {
   EmptyState,
   ErrorBanner,
@@ -863,6 +864,7 @@ export default function HotelFolioDetailPage() {
                   ))}
                 </TableBody>
               </Table>
+              <TaxBreakdownList lines={viewingInvoice.taxBreakdown} />
               <div className="space-y-1 border-t border-border pt-3 text-right text-sm">
                 <div className="text-muted-foreground">
                   Tax: {formatMoney(viewingInvoice.taxTotal)}
@@ -871,6 +873,13 @@ export default function HotelFolioDetailPage() {
                   Invoice Total: {formatMoney(viewingInvoice.total)}
                 </div>
               </div>
+              {viewingInvoice.numbering && (
+                <p className="font-mono text-xs text-muted-foreground">
+                  Sequence #{viewingInvoice.numbering.sequence} · Prefix &ldquo;
+                  {viewingInvoice.numbering.prefix}&rdquo; (min{" "}
+                  {viewingInvoice.numbering.minDigits} digits)
+                </p>
+              )}
               {viewingInvoice.footerText && (
                 <p className="text-xs text-muted-foreground">
                   {viewingInvoice.footerText}

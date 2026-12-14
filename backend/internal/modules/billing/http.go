@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/rontech/booking-platform-poc/backend/internal/auth"
+	"github.com/rontech/booking-platform-poc/backend/internal/modules/policy"
 	"github.com/rontech/booking-platform-poc/backend/internal/platform/audit"
 	"github.com/rontech/booking-platform-poc/backend/internal/platform/dates"
 	"github.com/rontech/booking-platform-poc/backend/internal/platform/db"
@@ -564,16 +565,30 @@ func (m *Module) issueInvoice(c *gin.Context) error {
 			return err
 		}
 		billTo["guestName"], billTo["guestEmail"], billTo["bookingReference"] = guestName, guestEmail, bookingRef
+		// Numbering follows the policy in force at issue; the per-property sequence always continues
+		// (it never resets), so numbers stay unique across numbering formats.
+		now := m.Clock.Now()
+		pol, err := policy.Resolve(ctx, tx, prop, now)
+		if err != nil {
+			return err
+		}
+		breakdown, err := InvoiceTaxBreakdown(ctx, tx, folioID, currency)
+		if err != nil {
+			return err
+		}
 		seq, err := NextDocumentNumber(ctx, tx, p.TenantID, prop.ID, "invoice")
 		if err != nil {
 			return err
 		}
+		number := policy.FormatInvoiceNumber(pol.Rules.Invoice, seq)
+		numbering := InvoiceNumbering{Prefix: pol.Rules.Invoice.Prefix, MinDigits: pol.Rules.Invoice.MinDigits, Sequence: seq}
 		id := ids.New()
 		if _, err := tx.Exec(ctx, `INSERT INTO invoices (tenant_id, property_id, id, folio_id, sequence, invoice_number, currency, charges_minor,
-			credits_minor, tax_minor, total_minor, paid_minor, balance_minor, bill_to, footer_text, business_date, issued_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
-			p.TenantID, prop.ID, id, folioID, seq, fmt.Sprintf("INV-%06d", seq), currency, t.Charges, t.Credits, t.Tax, t.Due(),
-			t.NetPaid(), t.Balance, billTo, footer, prop.BusinessDate(m.Clock.Now()), p.IdentityID); err != nil {
+			credits_minor, tax_minor, total_minor, paid_minor, balance_minor, bill_to, footer_text, business_date, issued_by,
+			policy_version_id, numbering, tax_breakdown)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
+			p.TenantID, prop.ID, id, folioID, seq, number, currency, t.Charges, t.Credits, t.Tax, t.Due(),
+			t.NetPaid(), t.Balance, billTo, footer, prop.BusinessDate(now), p.IdentityID, pol.ID, numbering, breakdown); err != nil {
 			return err
 		}
 		for i, l := range lines {
@@ -585,7 +600,7 @@ func (m *Module) issueInvoice(c *gin.Context) error {
 		}
 		if err := audit.Record(ctx, tx, audit.Event{TenantID: &p.TenantID, PropertyID: &prop.ID, ActorID: &p.IdentityID,
 			Action: "invoice.issued", TargetType: "invoice", TargetID: id.String(), RequestID: httpx.RequestID(c),
-			Metadata: map[string]any{"folioId": folioID, "invoiceNumber": fmt.Sprintf("INV-%06d", seq)}}); err != nil {
+			Metadata: map[string]any{"folioId": folioID, "invoiceNumber": number, "policyVersionId": pol.ID}}); err != nil {
 			return err
 		}
 		d, err = loadInvoice(ctx, tx, prop.ID, id)

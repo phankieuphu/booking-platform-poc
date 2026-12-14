@@ -31,6 +31,8 @@ import {
 import { Input, SelectInput } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { OperatingPoliciesSection } from "@/components/hotel/operating-policies-section";
+import { hasPermission, PERMISSIONS } from "@/lib/api/permissions";
 
 export default function HotelPropertiesPage() {
   const { session, activeProperty, activePropertyId, refreshSession } = useSession();
@@ -303,6 +305,7 @@ export default function HotelPropertiesPage() {
   const rooms = roomsQuery.data?.items ?? [];
   const ratePlans = ratePlansQuery.data?.items ?? [];
   const seasonalRules = seasonalRulesQuery.data?.items ?? [];
+  const canReadPolicies = hasPermission(session, PERMISSIONS.POLICIES_READ);
 
   return (
     <div className="space-y-6">
@@ -332,6 +335,11 @@ export default function HotelPropertiesPage() {
           <TabsTrigger value="rates" disabled={!activePropertyId}>
             Rates &amp; Seasonal Rules
           </TabsTrigger>
+          {canReadPolicies && (
+            <TabsTrigger value="policies" disabled={!activePropertyId}>
+              Operating Policies
+            </TabsTrigger>
+          )}
         </TabsList>
 
         {/* Properties Tab */}
@@ -1057,6 +1065,19 @@ export default function HotelPropertiesPage() {
             </CardContent>
           </Card>
         </TabsContent>
+
+        {/* Operating Policies Tab */}
+        {canReadPolicies && activeProperty && activePropertyId && (
+          <TabsContent value="policies" className="space-y-6">
+            <OperatingPoliciesSection
+              propertyId={activePropertyId}
+              propertyName={activeProperty.name}
+              currency={activeProperty.currency}
+              timeZone={activeProperty.timeZone}
+              roomTypes={roomTypes}
+            />
+          </TabsContent>
+        )}
       </Tabs>
 
       {/* Update Operational Status Dialog */}

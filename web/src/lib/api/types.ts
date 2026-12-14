@@ -34,6 +34,12 @@ export interface ProblemDetails {
   detail: string;
   requestId?: string;
   fieldErrors?: Record<string, string | string[]> | ProblemFieldError[];
+  currentRevision?: number;
+  currentFeeMinor?: number;
+  policyFeeMinor?: number;
+  latestEffectiveFrom?: IsoTimestamp;
+  latestVersionId?: UUID;
+  [extra: string]: unknown;
 }
 
 // ============================================================================
@@ -395,6 +401,8 @@ export interface CreateHoldResponse {
   feesTotal: Money | null;
   taxTotal: Money | null;
   grandTotal: Money;
+  taxBreakdown?: TaxBreakdownLine[];
+  policy?: AgreedTerms;
 }
 
 export interface CreatePublicBookingRequest {
@@ -429,6 +437,9 @@ export interface CreatePublicBookingResponse {
   statusUrl?: string | null;
   paymentAmount?: Money;
   paymentFailureCode?: string;
+  policyVersionId?: UUID;
+  agreedTerms?: AgreedTerms;
+  taxBreakdown?: TaxBreakdownLine[];
 }
 
 export interface ReservationLookupRequest {
@@ -451,6 +462,8 @@ export interface PublicReservationLookupResponse {
   }>;
   confirmedTotal: Money;
   balanceDue: Money;
+  taxTotal?: Money;
+  agreedTerms?: AgreedTerms;
 }
 
 // ============================================================================
@@ -512,6 +525,9 @@ export interface ReservationDetail extends ReservationSummary {
   children: number;
   specialRequests?: string | null;
   discountMinor?: number;
+  policyVersionId?: UUID;
+  agreedTerms?: AgreedTerms;
+  taxBreakdown?: TaxBreakdownLine[];
   assignments: ReservationRoomAssignment[];
   guests: GuestSummary[];
   history: Array<{
@@ -736,6 +752,13 @@ export interface InvoiceDetail extends InvoiceSummary {
     lineTotal: Money;
   }>;
   footerText?: string | null;
+  policyVersionId?: UUID | null;
+  numbering?: {
+    prefix: string;
+    minDigits: number;
+    sequence: number;
+  } | null;
+  taxBreakdown?: TaxBreakdownLine[] | null;
 }
 
 export interface ReceiptDetail {
@@ -787,6 +810,21 @@ export interface RecordRefundRequest {
 }
 
 export type ReportGranularity = "daily" | "weekly" | "monthly";
+export type ReportCalculationBasis = "legacy" | "stay_night";
+
+export interface ReportCalculation {
+  basis: ReportCalculationBasis;
+  version: string;
+  status: "approved_baseline" | "preview_pending_signoff";
+  dateBasis: "posting_business_date" | "stay_night";
+  range: {
+    from: BusinessDate;
+    toInclusive: BusinessDate;
+    endExclusive: BusinessDate;
+    requestedWith: "to" | "end";
+  };
+  definitions: Record<string, string>;
+}
 
 export interface ReportPeriodRow {
   periodStart: BusinessDate;
@@ -802,6 +840,8 @@ export interface ReportPeriodRow {
   cashRefunds: Money | null;
   adr: Money | null; // lodgingRevenue / occupiedRoomNights (null if 0)
   revpar: Money | null; // lodgingRevenue / sellableRoomNights (null if 0)
+  occupiedRoomRevenue?: Money | null;
+  unoccupiedRoomRevenue?: Money | null;
 }
 
 export interface PropertyReportResponse {
@@ -811,7 +851,9 @@ export interface PropertyReportResponse {
   timeZone: string;
   from: BusinessDate;
   to: BusinessDate;
+  end?: BusinessDate;
   granularity: ReportGranularity;
+  calculation?: ReportCalculation;
   totals: {
     occupiedRoomNights: number;
     sellableRoomNights: number;
@@ -824,7 +866,241 @@ export interface PropertyReportResponse {
     cashRefunds: Money | null;
     adr: Money | null;
     revpar: Money | null;
+    occupiedRoomRevenue?: Money | null;
+    unoccupiedRoomRevenue?: Money | null;
   };
   periods: ReportPeriodRow[];
   notes?: string[];
+}
+
+// ============================================================================
+// Configurable Hotel Operating Policies
+// ============================================================================
+
+export type PolicyTaxMode = "exclusive" | "inclusive";
+export type PolicyTaxRounding = "per_night_half_away_from_zero";
+export type PolicyFeeKind = "none" | "first_night" | "percent_of_room_total" | "fixed";
+
+export interface PolicyTaxRule {
+  mode: PolicyTaxMode;
+  rateBps: number;
+  rounding: PolicyTaxRounding;
+}
+
+export interface PolicyCutoff {
+  daysBeforeArrival: number;
+  localTime: string; // HH:MM property-local wall-clock time
+}
+
+export interface PolicyFee {
+  kind: PolicyFeeKind;
+  bps?: number;
+  amountMinor?: number;
+}
+
+export interface PolicyCancellationRule {
+  cutoff: PolicyCutoff | null;
+  feeBeforeCutoff: PolicyFee;
+  feeAfterCutoff: PolicyFee;
+}
+
+export interface PolicyNoShowRule {
+  earliestLocalTime: string; // HH:MM property-local time on arrival date
+  fee: PolicyFee;
+}
+
+export interface PolicyInvoiceRule {
+  prefix: string;
+  minDigits: number;
+}
+
+export interface PolicyRules {
+  tax: PolicyTaxRule;
+  cancellation: PolicyCancellationRule;
+  noShow: PolicyNoShowRule;
+  invoice: PolicyInvoiceRule;
+}
+
+export type PolicyVersionStatus = "draft" | "published";
+export type PolicyVersionState = "draft" | "scheduled" | "current" | "superseded";
+
+export interface PolicyVersion {
+  policyVersionId: UUID;
+  propertyId: UUID;
+  versionNo: number | null;
+  status: PolicyVersionStatus;
+  state: PolicyVersionState;
+  isLegacy: boolean;
+  rules: PolicyRules;
+  revision: number;
+  basedOnVersionId?: UUID | null;
+  effectiveFrom: IsoTimestamp | null;
+  effectiveDate: BusinessDate | null;
+  publishedAt: IsoTimestamp | null;
+  publishedBy?: string | null;
+  publishReason?: string | null;
+  signOffReference?: string | null;
+  createdAt: IsoTimestamp;
+  updatedAt: IsoTimestamp;
+}
+
+export interface PolicyActivationState {
+  enabled: boolean;
+  updatedAt: IsoTimestamp;
+  updatedBy: string | null;
+}
+
+export interface PolicyOverview {
+  propertyId: UUID;
+  timeZone: string;
+  activation: PolicyActivationState;
+  appliesToNewBookings: PolicyVersion;
+  current: PolicyVersion;
+  scheduled: PolicyVersion[];
+  draft: PolicyVersion | null;
+  legacyVersionId: UUID;
+  evaluatedAt: IsoTimestamp;
+}
+
+export interface CreatePolicyDraftRequest {
+  basedOnVersionId?: UUID;
+  rules?: PolicyRules;
+}
+
+export interface UpdatePolicyDraftRequest {
+  revision: number;
+  rules: PolicyRules;
+}
+
+export interface PublishPolicyRequest {
+  revision: number;
+  effectiveFrom?: IsoTimestamp;
+  effectiveDate?: BusinessDate;
+  reason: string;
+  signOffReference?: string;
+}
+
+export interface PolicyActivationRequest {
+  enabled: boolean;
+  reason: string;
+}
+
+export interface PolicyPreviewRequest {
+  arrival: BusinessDate;
+  departure: BusinessDate;
+  rooms: number;
+  nightlyRateMinor?: number;
+  roomTypeId?: UUID;
+  compareToVersionId?: UUID;
+}
+
+export interface TaxBreakdownLine {
+  mode: PolicyTaxMode | null;
+  rateBps: number | null;
+  taxable: Money;
+  tax: Money;
+  unattributed: boolean;
+}
+
+export interface PolicyPreviewOutcome {
+  policyVersionId: UUID;
+  versionNo: number | null;
+  isLegacy: boolean;
+  roomTotal: Money;
+  taxTotal: Money;
+  grandTotal: Money;
+  taxBreakdown: TaxBreakdownLine[];
+  freeCancellationUntil: IsoTimestamp | null;
+  cancellationFeeBeforeCutoff: Money;
+  cancellationFeeAfterCutoff: Money;
+  noShowFrom: IsoTimestamp;
+  noShowFee: Money;
+  nextInvoiceNumber: string;
+}
+
+export interface PolicyPreview {
+  sample: {
+    arrival: BusinessDate;
+    departure: BusinessDate;
+    nights: number;
+    rooms: number;
+    nightlyRate: Money;
+  };
+  draft: PolicyPreviewOutcome;
+  compareTo: PolicyPreviewOutcome;
+}
+
+export interface PolicyHistoryItem {
+  eventId: UUID;
+  action: "published" | "activation_enabled" | "activation_disabled";
+  policyVersionId: UUID | null;
+  versionNo: number | null;
+  previousVersionId: UUID | null;
+  previousVersionNo: number | null;
+  effectiveFrom: IsoTimestamp | null;
+  reason: string;
+  signOffReference: string | null;
+  actorEmail: string | null;
+  occurredAt: IsoTimestamp;
+}
+
+export interface AgreedTerms {
+  policyVersionId: UUID;
+  versionNo: number;
+  legacy: boolean;
+  backfilled?: boolean;
+  timeZone: string;
+  tax: PolicyTaxRule;
+  cancellation: PolicyCancellationRule;
+  noShow: PolicyNoShowRule;
+  freeCancellationUntil: IsoTimestamp | null;
+  noShowFrom: IsoTimestamp;
+}
+
+export interface PolicyOverride {
+  feeAmountMinor?: number;
+  ignoreCutoff?: boolean;
+  reason: string;
+}
+
+export interface PolicyCommandRequest {
+  reason: string;
+  expectedFeeMinor?: number;
+  override?: PolicyOverride;
+}
+
+export interface PolicyAssessment {
+  action: "cancel" | "no_show";
+  reservationId: UUID;
+  reservationStatus: ReservationStatus;
+  allowed: boolean;
+  blockedBy: {
+    code: string;
+    detail: string;
+  } | null;
+  policyVersionId: UUID;
+  versionNo: number | null;
+  isLegacy: boolean;
+  evaluatedAt: IsoTimestamp;
+  timeZone: string;
+  cutoffAt: IsoTimestamp | null;
+  beforeCutoff: boolean | null;
+  fee: {
+    kind: PolicyFeeKind;
+    method: "none" | "retained_nights" | "fee_charge";
+    amount: Money;
+  };
+  estimatedCredits: Money;
+  estimatedBalanceAfter: Money;
+  roomsReleased: Array<{
+    roomId: UUID;
+    roomNumber: string;
+    startDate: BusinessDate;
+    endDate: BusinessDate;
+  }>;
+  override: {
+    permitted: boolean;
+    cutoffOverridable: boolean;
+    feeReducible: boolean;
+  };
 }

@@ -68,8 +68,9 @@ func (f *billingFixture) addFolio(t *testing.T, first, last string) string {
 	f.e.Exec(`INSERT INTO guests (tenant_id, id, created_property_id, first_name, last_name, email, email_normalized)
 		VALUES ($1, $2, $3, $4, $5, 'guest@example.com', 'guest@example.com')`, f.b.TenantID, guest, f.h.ID, first, last)
 	f.e.Exec(`INSERT INTO reservations (tenant_id, property_id, id, booking_reference, source, status, arrival, departure, adults,
-		primary_guest_id, currency, room_total_minor, grand_total_minor)
-		VALUES ($1, $2, $3, $4, 'walk_in', 'confirmed', '2026-03-02', '2026-03-04', 1, $5, 'USD', 22000, 22000)`,
+		primary_guest_id, currency, room_total_minor, grand_total_minor, policy_version_id, agreed_terms)
+		VALUES ($1, $2, $3, $4, 'walk_in', 'confirmed', '2026-03-02', '2026-03-04', 1, $5, 'USD', 22000, 22000,
+		  (SELECT id FROM policy_versions WHERE property_id = $2 AND is_legacy), '{}')`,
 		f.b.TenantID, f.h.ID, res, ref, guest)
 	f.e.Exec(`INSERT INTO folios (tenant_id, property_id, id, reservation_id, guest_id, currency) VALUES ($1, $2, $3, $4, $5, 'USD')`,
 		f.b.TenantID, f.h.ID, folio, res, guest)

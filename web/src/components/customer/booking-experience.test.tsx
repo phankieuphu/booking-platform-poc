@@ -287,4 +287,89 @@ describe("CustomerBookingExperience", () => {
     expect(pushMock).toHaveBeenCalledWith("/lookup");
     expect(JSON.parse(window.sessionStorage.getItem("hotel.lookupPrefill")!)).toEqual({ bookingReference: "BK-ASYNC-1", email: "grace@example.com" });
   });
+
+  it("shows tax breakdown and agreed cancellation/no-show terms before checkout and carries them into confirmation", async () => {
+    const user = userEvent.setup();
+    const agreedTerms = {
+      policyVersionId: "ver-2",
+      versionNo: 2,
+      legacy: false,
+      timeZone: "America/New_York",
+      tax: { mode: "exclusive", rateBps: 1200, rounding: "per_night_half_away_from_zero" },
+      cancellation: {
+        cutoff: { daysBeforeArrival: 1, localTime: "18:00" },
+        feeBeforeCutoff: { kind: "none" },
+        feeAfterCutoff: { kind: "first_night" },
+      },
+      noShow: { earliestLocalTime: "23:00", fee: { kind: "first_night" } },
+      freeCancellationUntil: "2026-12-19T23:00:00Z",
+      noShowFrom: "2026-12-21T04:00:00Z",
+    };
+    const taxBreakdown = [
+      {
+        mode: "exclusive",
+        rateBps: 1200,
+        taxable: { amountMinor: 40000, currency: "USD" },
+        tax: { amountMinor: 4800, currency: "USD" },
+        unattributed: false,
+      },
+    ];
+
+    const json = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === "/api/v1/public/properties/grand-harbor") {
+        return json({ propertyId: "prop-1", slug: "grand-harbor", name: "Grand Harbor Hotel", currency: "USD", timeZone: "America/New_York", roomTypes: [] });
+      }
+      if (url.startsWith("/api/v1/public/properties/grand-harbor/availability")) {
+        return json({
+          slug: "grand-harbor", arrival: "2026-12-20", departure: "2026-12-22", nights: 2, adults: 2, children: 0, currency: "USD",
+          roomTypes: [{ roomTypeId: "rt-king", roomTypeName: "Deluxe King", code: "DLX-K", maxOccupancy: 2, availableCount: 1,
+            nightlyBreakdown: [], totalPerRoom: { amountMinor: 40000, currency: "USD" }, amenities: [] }],
+        });
+      }
+      if (url === "/api/v1/public/properties/grand-harbor/holds" && init?.method === "POST") {
+        return json({
+          holdToken: "hold-terms-1", expiresAt: new Date(Date.now() + 600_000).toISOString(), arrival: "2026-12-20", departure: "2026-12-22",
+          lines: [{ roomTypeId: "rt-king", roomTypeName: "Deluxe King", quantity: 1, nights: 2, subtotal: { amountMinor: 40000, currency: "USD" } }],
+          roomSubtotal: { amountMinor: 40000, currency: "USD" }, feesTotal: { amountMinor: 0, currency: "USD" },
+          taxTotal: { amountMinor: 4800, currency: "USD" }, grandTotal: { amountMinor: 44800, currency: "USD" },
+          taxBreakdown,
+          policy: agreedTerms,
+        }, 201);
+      }
+      if (url === "/api/v1/public/properties/grand-harbor/bookings" && init?.method === "POST") {
+        return json({
+          bookingReference: "BK-TERMS-2", reservationId: "res-2", reservationState: "confirmed", paymentState: "paid",
+          confirmedTotal: { amountMinor: 44800, currency: "USD" }, arrival: "2026-12-20", departure: "2026-12-22",
+          propertyName: "Grand Harbor Hotel", policyVersionId: "ver-2", agreedTerms, taxBreakdown,
+        }, 201);
+      }
+      return new Response("Not found", { status: 404 });
+    });
+
+    renderWithQuery(<CustomerBookingExperience slug="grand-harbor" initialArrival="2026-12-20" initialDeparture="2026-12-22" />);
+    await user.selectOptions(await screen.findByLabelText("Rooms"), "1");
+    await user.click(screen.getByRole("button", { name: /Continue to Checkout/i }));
+
+    // Before checkout: tax breakdown and cancellation/no-show terms are visible
+    expect(await screen.findByTestId("tax-breakdown")).toHaveTextContent("12% tax (exclusive)");
+    expect(screen.getByTestId("tax-breakdown")).toHaveTextContent("$48.00");
+    const preTerms = screen.getByTestId("agreed-terms-summary");
+    expect(preTerms).toHaveTextContent("v2");
+    expect(preTerms).toHaveTextContent(/Free cancellation before/i);
+    expect(preTerms).toHaveTextContent(/First night's room and tax per room/i);
+
+    // Complete checkout -> terms & tax breakdown carry into confirmation
+    await user.type(screen.getByLabelText(/First name/i), "Grace");
+    await user.type(screen.getByLabelText(/Last name/i), "Hopper");
+    await user.type(screen.getByLabelText(/Email address/i), "grace@example.com");
+    await user.click(screen.getByRole("button", { name: /Confirm Booking/i }));
+
+    expect(await screen.findByText("BK-TERMS-2")).toBeInTheDocument();
+    expect(screen.getByTestId("tax-breakdown")).toHaveTextContent("$48.00");
+    expect(screen.getByTestId("agreed-terms-summary")).toHaveTextContent("v2");
+    expect(screen.getByTestId("agreed-terms-summary")).toHaveTextContent(/Free cancellation before/i);
+  });
 });

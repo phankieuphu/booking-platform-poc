@@ -176,3 +176,44 @@ export type QueryKeys_listFolios = Assert<NoExtraKeys<NonNullable<Parameters<typ
 export type Query_listFolios = Assert<Extends<NonNullable<Parameters<typeof api.listFolios>[1]>, NonNullable<paths["/api/v1/properties/{propertyId}/folios"]["get"]["parameters"]["query"]>>>;
 export type QueryKeys_getDashboardReport = Assert<NoExtraKeys<NonNullable<Parameters<typeof api.getDashboardReport>[1]>, NonNullable<paths["/api/v1/properties/{propertyId}/reports/dashboard"]["get"]["parameters"]["query"]>>>;
 export type Query_getDashboardReport = Assert<Extends<NonNullable<Parameters<typeof api.getDashboardReport>[1]>, NonNullable<paths["/api/v1/properties/{propertyId}/reports/dashboard"]["get"]["parameters"]["query"]>>>;
+
+// Operating policies & assessment contract checks
+export type Res_AgreedTerms = Assert<Extends<S["AgreedTerms"], FE.AgreedTerms>>;
+export type Res_TaxBreakdownLine = Assert<Extends<S["TaxBreakdownLine"], FE.TaxBreakdownLine>>;
+export type Res_PolicyAssessment = Assert<Extends<S["PolicyAssessment"], FE.PolicyAssessment>>;
+export type Res_PolicyVersion = Assert<Extends<S["PolicyVersion"], FE.PolicyVersion>>;
+export type Res_PolicyOverview = Assert<Extends<S["PolicyOverview"], FE.PolicyOverview>>;
+export type Res_PolicyPreview = Assert<Extends<S["PolicyPreview"], FE.PolicyPreview>>;
+export type Res_PolicyHistoryItem = Assert<Extends<S["PolicyHistoryItem"], FE.PolicyHistoryItem>>;
+export type Res_ReportCalculation = Assert<Extends<S["ReportCalculation"], FE.ReportCalculation>>;
+
+export type Req_PolicyCommandRequest = Assert<Extends<FE.PolicyCommandRequest, S["PolicyCommandRequest"]>>;
+export type ReqKeys_PolicyCommandRequest = Assert<NoExtraKeys<FE.PolicyCommandRequest, S["PolicyCommandRequest"]>>;
+export type Req_CreatePolicyDraftRequest = Assert<Extends<FE.CreatePolicyDraftRequest, S["CreatePolicyDraftRequest"]>>;
+export type ReqKeys_CreatePolicyDraftRequest = Assert<NoExtraKeys<FE.CreatePolicyDraftRequest, S["CreatePolicyDraftRequest"]>>;
+export type Req_UpdatePolicyDraftRequest = Assert<Extends<FE.UpdatePolicyDraftRequest, S["UpdatePolicyDraftRequest"]>>;
+export type ReqKeys_UpdatePolicyDraftRequest = Assert<NoExtraKeys<FE.UpdatePolicyDraftRequest, S["UpdatePolicyDraftRequest"]>>;
+export type Req_PublishPolicyRequest = Assert<Extends<FE.PublishPolicyRequest, S["PublishPolicyRequest"]>>;
+export type ReqKeys_PublishPolicyRequest = Assert<NoExtraKeys<FE.PublishPolicyRequest, S["PublishPolicyRequest"]>>;
+export type Req_PolicyActivationRequest = Assert<Extends<FE.PolicyActivationRequest, S["PolicyActivationRequest"]>>;
+export type ReqKeys_PolicyActivationRequest = Assert<NoExtraKeys<FE.PolicyActivationRequest, S["PolicyActivationRequest"]>>;
+export type Req_PolicyPreviewRequest = Assert<Extends<FE.PolicyPreviewRequest, S["PolicyPreviewRequest"]>>;
+export type ReqKeys_PolicyPreviewRequest = Assert<NoExtraKeys<FE.PolicyPreviewRequest, S["PolicyPreviewRequest"]>>;
+
+export type Body_createPolicyDraft = Assert<Extends<NonNullable<Parameters<typeof api.createPolicyDraft>[1]>, NonNullable<paths["/api/v1/properties/{propertyId}/policies/drafts"]["post"]["requestBody"]>["content"]["application/json"]>>;
+export type BodyKeys_createPolicyDraft = Assert<NoExtraKeys<NonNullable<Parameters<typeof api.createPolicyDraft>[1]>, NonNullable<paths["/api/v1/properties/{propertyId}/policies/drafts"]["post"]["requestBody"]>["content"]["application/json"]>>;
+export type Body_updatePolicyDraft = Assert<Extends<Parameters<typeof api.updatePolicyDraft>[2], NonNullable<paths["/api/v1/properties/{propertyId}/policies/drafts/{versionId}"]["patch"]["requestBody"]>["content"]["application/json"]>>;
+export type BodyKeys_updatePolicyDraft = Assert<NoExtraKeys<Parameters<typeof api.updatePolicyDraft>[2], NonNullable<paths["/api/v1/properties/{propertyId}/policies/drafts/{versionId}"]["patch"]["requestBody"]>["content"]["application/json"]>>;
+export type Body_previewPolicyDraft = Assert<Extends<Parameters<typeof api.previewPolicyDraft>[2], NonNullable<paths["/api/v1/properties/{propertyId}/policies/drafts/{versionId}/preview"]["post"]["requestBody"]>["content"]["application/json"]>>;
+export type BodyKeys_previewPolicyDraft = Assert<NoExtraKeys<Parameters<typeof api.previewPolicyDraft>[2], NonNullable<paths["/api/v1/properties/{propertyId}/policies/drafts/{versionId}/preview"]["post"]["requestBody"]>["content"]["application/json"]>>;
+export type Body_publishPolicyDraft = Assert<Extends<Parameters<typeof api.publishPolicyDraft>[2], NonNullable<paths["/api/v1/properties/{propertyId}/policies/drafts/{versionId}/publish"]["post"]["requestBody"]>["content"]["application/json"]>>;
+export type BodyKeys_publishPolicyDraft = Assert<NoExtraKeys<Parameters<typeof api.publishPolicyDraft>[2], NonNullable<paths["/api/v1/properties/{propertyId}/policies/drafts/{versionId}/publish"]["post"]["requestBody"]>["content"]["application/json"]>>;
+export type Body_setPolicyActivation = Assert<Extends<Parameters<typeof api.setPolicyActivation>[1], NonNullable<paths["/api/v1/properties/{propertyId}/policies/activation"]["put"]["requestBody"]>["content"]["application/json"]>>;
+export type BodyKeys_setPolicyActivation = Assert<NoExtraKeys<Parameters<typeof api.setPolicyActivation>[1], NonNullable<paths["/api/v1/properties/{propertyId}/policies/activation"]["put"]["requestBody"]>["content"]["application/json"]>>;
+
+export type QueryKeys_listPolicyHistory = Assert<NoExtraKeys<NonNullable<Parameters<typeof api.listPolicyHistory>[1]>, NonNullable<paths["/api/v1/properties/{propertyId}/policies/history"]["get"]["parameters"]["query"]>>>;
+export type Query_listPolicyHistory = Assert<Extends<NonNullable<Parameters<typeof api.listPolicyHistory>[1]>, NonNullable<paths["/api/v1/properties/{propertyId}/policies/history"]["get"]["parameters"]["query"]>>>;
+export type QueryKeys_discardPolicyDraft = Assert<NoExtraKeys<Parameters<typeof api.discardPolicyDraft>[2], NonNullable<paths["/api/v1/properties/{propertyId}/policies/drafts/{versionId}"]["delete"]["parameters"]["query"]>>>;
+export type Query_discardPolicyDraft = Assert<Extends<Parameters<typeof api.discardPolicyDraft>[2], NonNullable<paths["/api/v1/properties/{propertyId}/policies/drafts/{versionId}"]["delete"]["parameters"]["query"]>>>;
+export type QueryKeys_getReservationPolicyAssessment = Assert<NoExtraKeys<Parameters<typeof api.getReservationPolicyAssessment>[2], NonNullable<paths["/api/v1/properties/{propertyId}/reservations/{reservationId}/policy-assessment"]["get"]["parameters"]["query"]>>>;
+export type Query_getReservationPolicyAssessment = Assert<Extends<Parameters<typeof api.getReservationPolicyAssessment>[2], NonNullable<paths["/api/v1/properties/{propertyId}/reservations/{reservationId}/policy-assessment"]["get"]["parameters"]["query"]>>>;

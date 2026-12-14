@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/rontech/booking-platform-poc/backend/internal/modules/policy"
 	"github.com/rontech/booking-platform-poc/backend/internal/platform/dates"
 	"github.com/rontech/booking-platform-poc/backend/internal/platform/db"
 	"github.com/rontech/booking-platform-poc/backend/internal/platform/httpx"
@@ -81,6 +82,18 @@ type InvoiceDetail struct {
 	FooterText       *string       `json:"footerText"`
 	Paid             money.Money   `json:"paid"`
 	BalanceDue       money.Money   `json:"balanceDue"`
+	// PolicyVersionID, Numbering, and TaxBreakdown record the rules in force at issue. They are null
+	// on invoices issued before policy versioning (migration 0008), whose snapshot is unchanged.
+	PolicyVersionID *uuid.UUID        `json:"policyVersionId"`
+	Numbering       *InvoiceNumbering `json:"numbering"`
+	TaxBreakdown    *[]policy.TaxLine `json:"taxBreakdown"`
+}
+
+// InvoiceNumbering explains an invoice number: prefix + sequence padded to minDigits.
+type InvoiceNumbering struct {
+	Prefix    string `json:"prefix"`
+	MinDigits int    `json:"minDigits"`
+	Sequence  int64  `json:"sequence"`
 }
 
 // ReceiptDetail is a payment or refund receipt.
@@ -323,10 +336,10 @@ func loadInvoice(ctx context.Context, tx pgx.Tx, propertyID, id uuid.UUID) (*Inv
 	}
 	err := tx.QueryRow(ctx, `
 		SELECT i.id, i.invoice_number, i.folio_id, i.issued_at, i.business_date, i.total_minor, i.tax_minor, i.currency, i.status,
-		       i.paid_minor, i.balance_minor, i.bill_to, i.footer_text, p.name
+		       i.paid_minor, i.balance_minor, i.bill_to, i.footer_text, p.name, i.policy_version_id, i.numbering, i.tax_breakdown
 		FROM invoices i JOIN properties p ON p.id = i.property_id WHERE i.id = $1 AND i.property_id = $2`, id, propertyID).
 		Scan(&d.InvoiceID, &d.InvoiceNumber, &d.FolioID, &d.IssuedAt, &bd, &total, &tax, &currency, &d.Status, &paid, &balance,
-			&billTo, &d.FooterText, &d.PropertyName)
+			&billTo, &d.FooterText, &d.PropertyName, &d.PolicyVersionID, &d.Numbering, &d.TaxBreakdown)
 	if db.IsNoRows(err) {
 		return nil, httpx.NotFound("invoice")
 	}

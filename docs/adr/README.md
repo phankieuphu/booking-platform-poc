@@ -15,6 +15,7 @@ place with their status updated.
 | [0007](0007-poc-policy-defaults.md) | POC policy defaults: holds, numbering, tax, reporting definitions, guest lookup and profiles | Accepted |
 | [0008](0008-single-nextjs-app-three-route-groups.md) | A single Next.js app with three route groups | Accepted |
 | [0009](0009-aws-ecs-fargate-topology.md) | AWS ECS Fargate topology compared with a single-EC2 lower-cost alternative | Proposed |
+| [0010](0010-versioned-operating-policies.md) | Versioned, property-scoped operating policies pinned at quote time, behind per-property activation | Accepted (rules pending sign-off) |
 
 See also: [architecture diagrams](../architecture/diagrams.md), [data dictionary](../data-dictionary.md),
 [security](../security.md), [scaling](../scaling.md), [user guide](../user-guide.md).

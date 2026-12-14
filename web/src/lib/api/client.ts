@@ -6,6 +6,7 @@ import type {
   BusinessDate,
   CreateHoldRequest,
   CreateHoldResponse,
+  CreatePolicyDraftRequest,
   CreatePublicBookingRequest,
   CreatePublicBookingResponse,
   CreateSessionRequest,
@@ -28,6 +29,14 @@ import type {
   PlatformSettings,
   PlatformTenantDetail,
   PlatformTenantSummary,
+  PolicyActivationRequest,
+  PolicyAssessment,
+  PolicyCommandRequest,
+  PolicyHistoryItem,
+  PolicyOverview,
+  PolicyPreview,
+  PolicyPreviewRequest,
+  PolicyVersion,
   ProblemDetails,
   PropertyCalendarResponse,
   PropertyDetail,
@@ -35,6 +44,7 @@ import type {
   PublicAvailabilityResponse,
   PublicPropertyProfile,
   PublicReservationLookupResponse,
+  PublishPolicyRequest,
   RatePlan,
   ReceiptDetail,
   RecordPaymentRequest,
@@ -42,6 +52,7 @@ import type {
   RefundRecord,
   RegisterBusinessRequest,
   RegisterBusinessResponse,
+  ReportCalculationBasis,
   ReportGranularity,
   ReservationDetail,
   ReservationLookupRequest,
@@ -59,6 +70,7 @@ import type {
   StorageLocation,
   Supplier,
   TenantSettings,
+  UpdatePolicyDraftRequest,
   UpdateStaffRequest,
   UUID,
 } from "@/lib/api/types";
@@ -163,6 +175,7 @@ export async function apiRequestWithMeta<T>(
     const problem: ProblemDetails =
       parsed && typeof parsed === "object"
         ? {
+            ...(parsed as Record<string, unknown>),
             status:
               typeof (parsed as ProblemDetails).status === "number"
                 ? (parsed as ProblemDetails).status
@@ -585,6 +598,7 @@ export const api = {
       departure?: BusinessDate;
       specialRequests?: string;
       reprice?: boolean;
+      applyCurrentPolicy?: boolean;
       reason?: string;
     },
   ) {
@@ -635,7 +649,7 @@ export const api = {
   cancelReservation(
     propertyId: UUID,
     reservationId: UUID,
-    payload: { reason: string },
+    payload: PolicyCommandRequest,
   ) {
     return apiRequest<ReservationDetail>(
       `/properties/${propertyId}/reservations/${reservationId}/cancel`,
@@ -645,11 +659,108 @@ export const api = {
   markNoShowReservation(
     propertyId: UUID,
     reservationId: UUID,
-    payload: { reason: string },
+    payload: PolicyCommandRequest,
   ) {
     return apiRequest<ReservationDetail>(
       `/properties/${propertyId}/reservations/${reservationId}/no-show`,
       { method: "POST", body: payload },
+    );
+  },
+  getReservationPolicyAssessment(
+    propertyId: UUID,
+    reservationId: UUID,
+    params: { action: "cancel" | "no_show" },
+  ) {
+    return apiRequest<PolicyAssessment>(
+      `/properties/${propertyId}/reservations/${reservationId}/policy-assessment${buildQuery(params)}`,
+    );
+  },
+
+  // Property Operating Policies
+  getPolicyOverview(propertyId: UUID) {
+    return apiRequest<PolicyOverview>(`/properties/${propertyId}/policies`);
+  },
+  listPolicyHistory(
+    propertyId: UUID,
+    params?: { cursor?: string; limit?: number },
+  ) {
+    return apiRequest<PaginatedResponse<PolicyHistoryItem>>(
+      `/properties/${propertyId}/policies/history${buildQuery(params)}`,
+    );
+  },
+  getPolicyVersion(propertyId: UUID, versionId: UUID) {
+    return apiRequest<PolicyVersion>(
+      `/properties/${propertyId}/policies/versions/${versionId}`,
+    );
+  },
+  createPolicyDraft(
+    propertyId: UUID,
+    payload?: CreatePolicyDraftRequest,
+  ) {
+    return apiRequest<PolicyVersion>(`/properties/${propertyId}/policies/drafts`, {
+      method: "POST",
+      body: payload ?? {},
+    });
+  },
+  updatePolicyDraft(
+    propertyId: UUID,
+    versionId: UUID,
+    payload: UpdatePolicyDraftRequest,
+  ) {
+    return apiRequest<PolicyVersion>(
+      `/properties/${propertyId}/policies/drafts/${versionId}`,
+      {
+        method: "PATCH",
+        body: payload,
+      },
+    );
+  },
+  discardPolicyDraft(
+    propertyId: UUID,
+    versionId: UUID,
+    params: { revision: number },
+  ) {
+    return apiRequest<void>(
+      `/properties/${propertyId}/policies/drafts/${versionId}${buildQuery(params)}`,
+      { method: "DELETE" },
+    );
+  },
+  previewPolicyDraft(
+    propertyId: UUID,
+    versionId: UUID,
+    payload: PolicyPreviewRequest,
+  ) {
+    return apiRequest<PolicyPreview>(
+      `/properties/${propertyId}/policies/drafts/${versionId}/preview`,
+      {
+        method: "POST",
+        body: payload,
+      },
+    );
+  },
+  publishPolicyDraft(
+    propertyId: UUID,
+    versionId: UUID,
+    payload: PublishPolicyRequest,
+  ) {
+    return apiRequest<PolicyVersion>(
+      `/properties/${propertyId}/policies/drafts/${versionId}/publish`,
+      {
+        method: "POST",
+        body: payload,
+      },
+    );
+  },
+  setPolicyActivation(
+    propertyId: UUID,
+    payload: PolicyActivationRequest,
+  ) {
+    return apiRequest<PolicyOverview>(
+      `/properties/${propertyId}/policies/activation`,
+      {
+        method: "PUT",
+        body: payload,
+      },
     );
   },
   listGuests(
@@ -845,8 +956,10 @@ export const api = {
     propertyId: UUID,
     params: {
       from: BusinessDate;
-      to: BusinessDate;
-      granularity: ReportGranularity;
+      end?: BusinessDate;
+      to?: BusinessDate;
+      granularity?: ReportGranularity;
+      calculation?: ReportCalculationBasis;
     },
   ) {
     return apiRequest<PropertyReportResponse>(

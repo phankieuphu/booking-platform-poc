@@ -29,6 +29,7 @@ func (m *Module) Routes(public, prop *gin.RouterGroup) {
 	prop.POST("/reservations/:reservationId/transfer", stays, h(m.transfer))
 	prop.POST("/reservations/:reservationId/check-out", stays, h(m.checkOut))
 	prop.POST("/reservations/:reservationId/no-show", stays, h(m.noShow))
+	prop.GET("/reservations/:reservationId/policy-assessment", read, h(m.policyAssessment))
 
 	prop.GET("/guests", auth.Require(auth.PermGuestsRead), h(m.listGuests))
 	prop.POST("/guests", auth.Require(auth.PermGuestsWrite), h(m.createGuest))

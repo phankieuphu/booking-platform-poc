@@ -99,3 +99,54 @@ func TestZeroDenominators(t *testing.T) {
 		t.Fatalf("occupancy = %v", o)
 	}
 }
+
+func TestParseRangeCompatibility(t *testing.T) {
+	from := d("2027-03-01")
+	to, end := d("2027-03-31"), d("2027-04-01")
+	last, with, err := ParseRange(from, &to, nil)
+	if err != nil || !last.Equal(to) || with != "to" {
+		t.Fatalf("inclusive to: %v %v %v", last, with, err)
+	}
+	last, with, err = ParseRange(from, nil, &end)
+	if err != nil || !last.Equal(to) || with != "end" {
+		t.Fatalf("exclusive end must map to the same inclusive last date: %v %v %v", last, with, err)
+	}
+	if _, _, err := ParseRange(from, &to, &end); err == nil {
+		t.Fatal("to and end together must be rejected")
+	}
+	if _, _, err := ParseRange(from, nil, nil); err == nil {
+		t.Fatal("a range end is required")
+	}
+	if _, _, err := ParseRange(from, nil, &from); err == nil {
+		t.Fatal("an empty half-open range must be rejected")
+	}
+	far := from.AddDate(0, 0, 367)
+	if _, _, err := ParseRange(from, nil, &far); err == nil {
+		t.Fatal("ranges over 366 days must be rejected")
+	}
+	ok := from.AddDate(0, 0, 366)
+	if _, _, err := ParseRange(from, nil, &ok); err != nil {
+		t.Fatalf("366 days must be accepted: %v", err)
+	}
+}
+
+// R-1 (docs/policies/operating-policies.md): an advance posting inflates legacy ADR; the stay-night
+// basis divides occupied revenue by occupied nights.
+func TestADRBasisUsesSamePopulation(t *testing.T) {
+	tot := Totals{Occupied: 1, Sellable: 10, Lodging: 20000, OccupiedRevenue: 10000, UnoccupiedRevenue: 10000}
+	if v := ADRFor(tot, CalcLegacy); v == nil || *v != 20000 {
+		t.Fatalf("legacy ADR = %v, want 20000", v)
+	}
+	if v := ADRFor(tot, CalcStayNight); v == nil || *v != 10000 {
+		t.Fatalf("stay-night ADR = %v, want 10000", v)
+	}
+	if v := ADRFor(Totals{OccupiedRevenue: 500}, CalcStayNight); v != nil {
+		t.Fatal("ADR must be null with no occupied nights")
+	}
+	if c := Describe(CalcStayNight, d("2027-03-01"), d("2027-03-31"), "end", "2027-03-31"); c.Status != "preview_pending_signoff" || c.Range.EndExclusive != "2027-04-01" {
+		t.Fatalf("unexpected calculation metadata %+v", c)
+	}
+	if c := Describe(CalcLegacy, d("2027-03-01"), d("2027-03-31"), "to", "2027-03-31"); c.Version != "legacy-v1" || c.DateBasis != "posting_business_date" {
+		t.Fatalf("unexpected legacy metadata %+v", c)
+	}
+}

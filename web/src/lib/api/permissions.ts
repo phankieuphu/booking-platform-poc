@@ -8,6 +8,7 @@ export const PERMISSIONS = {
   TENANT_SETTINGS_WRITE: "tenant.settings.write",
   STAFF_READ: "staff.read",
   STAFF_WRITE: "staff.write",
+  PROPERTIES_ALL: "properties.all",
   PROPERTY_WRITE: "property.write",
   ROOMS_READ: "rooms.read",
   ROOMS_WRITE: "rooms.write",
@@ -15,6 +16,7 @@ export const PERMISSIONS = {
   RESERVATIONS_READ: "reservations.read",
   RESERVATIONS_WRITE: "reservations.write",
   RESERVATIONS_CHECKIN: "reservations.checkin",
+  RESERVATIONS_POLICY_OVERRIDE: "reservations.policy_override",
   GUESTS_READ: "guests.read",
   GUESTS_WRITE: "guests.write",
   INVENTORY_READ: "inventory.read",
@@ -23,6 +25,10 @@ export const PERMISSIONS = {
   BILLING_COLLECT: "billing.collect",
   BILLING_REFUND: "billing.refund",
   REPORTS_READ: "reports.read",
+  REPORTS_FINANCIAL: "reports.financial",
+  POLICIES_READ: "policies.read",
+  POLICIES_WRITE: "policies.write",
+  POLICIES_PUBLISH: "policies.publish",
   PLATFORM_ADMIN: "platform.admin",
 } as const;
 

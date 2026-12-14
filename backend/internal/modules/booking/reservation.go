@@ -11,6 +11,7 @@ import (
 	"github.com/rontech/booking-platform-poc/backend/internal/app"
 	"github.com/rontech/booking-platform-poc/backend/internal/auth"
 	"github.com/rontech/booking-platform-poc/backend/internal/modules/billing"
+	"github.com/rontech/booking-platform-poc/backend/internal/modules/policy"
 	"github.com/rontech/booking-platform-poc/backend/internal/outbox"
 	"github.com/rontech/booking-platform-poc/backend/internal/platform/dates"
 	"github.com/rontech/booking-platform-poc/backend/internal/platform/db"
@@ -102,6 +103,7 @@ type newReservation struct {
 	Actor        *uuid.UUID
 	HoldID       *uuid.UUID      // public bookings convert held allocations
 	Rooms        map[int]RoomRef // staff bookings insert allocations directly
+	Policy       *policy.Version // pinned policy; its guest-visible terms become the agreed terms
 }
 
 type createdReservation struct {
@@ -121,10 +123,11 @@ func insertReservation(ctx context.Context, tx pgx.Tx, r newReservation) (*creat
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO reservations (tenant_id, property_id, id, booking_reference, source, status, arrival, departure, adults, children,
 		  primary_guest_id, currency, room_total_minor, discount_total_minor, fee_total_minor, tax_total_minor, grand_total_minor,
-		  original_total_minor, discount, notes, hold_id, created_by)
-		VALUES ($1, $2, $3, $4, $5, 'confirmed', $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $16, $17, $18, $19, $20)`,
+		  original_total_minor, discount, notes, hold_id, created_by, policy_version_id, agreed_terms)
+		VALUES ($1, $2, $3, $4, $5, 'confirmed', $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $16, $17, $18, $19, $20, $21, $22)`,
 		r.TenantID, r.Prop.ID, out.ID, out.Reference, r.Source, r.Arrival, r.Departure, r.Adults, r.Children, r.PrimaryGuest,
-		r.Prop.Currency, r.Totals.Room, r.Totals.Discount, r.Totals.Fee, r.Totals.Tax, r.Totals.Grand, discount, r.Notes, r.HoldID, r.Actor); err != nil {
+		r.Prop.Currency, r.Totals.Room, r.Totals.Discount, r.Totals.Fee, r.Totals.Tax, r.Totals.Grand, discount, r.Notes, r.HoldID, r.Actor,
+		r.Policy.ID, policy.TermsFor(r.Policy, r.Prop.Timezone)); err != nil {
 		return nil, err
 	}
 	guests := append([]uuid.UUID{r.PrimaryGuest}, r.ExtraGuests...)
@@ -183,9 +186,17 @@ func insertNightlyPrices(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, pro
 	var out []billing.NightCharge
 	for _, n := range l.Nights {
 		id := ids.New()
+		// Quotes priced before migration 0008 carry no tax inputs; those stay NULL (not recorded).
+		var taxBps, listRate *int64
+		var taxMode *string
+		if n.TaxMode != "" {
+			taxBps, taxMode, listRate = &n.TaxRateBps, &n.TaxMode, &n.ListRateMinor
+		}
 		if _, err := tx.Exec(ctx, `INSERT INTO nightly_prices (tenant_id, property_id, id, reservation_id, reservation_line_id, night, revision, currency,
-			rate_minor, discount_minor, tax_minor, rate_source) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-			tenantID, prop.ID, id, resID, lineID, n.Date, revision, prop.Currency, n.RateMinor, n.DiscountMinor, n.TaxMinor, n.Source); err != nil {
+			rate_minor, discount_minor, tax_minor, rate_source, tax_rate_bps, tax_mode, list_rate_minor)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+			tenantID, prop.ID, id, resID, lineID, n.Date, revision, prop.Currency, n.RateMinor, n.DiscountMinor, n.TaxMinor, n.Source,
+			taxBps, taxMode, listRate); err != nil {
 			return nil, err
 		}
 		out = append(out, billing.NightCharge{NightlyPriceID: id, LineID: lineID, LineNo: l.LineNo, Night: n.Date,
@@ -343,6 +354,11 @@ type ReservationDetail struct {
 	UpdatedAt       time.Time      `json:"updatedAt"`
 	Version         int            `json:"version"`
 	AffectedRooms   []AffectedRoom `json:"affectedRooms,omitempty"`
+	// PolicyVersionID is the pinned policy; AgreedTerms are the guest-visible terms agreed at booking
+	// (with the cutoff instants for the current arrival); TaxBreakdown groups current nights by rate.
+	PolicyVersionID uuid.UUID        `json:"policyVersionId"`
+	AgreedTerms     policy.StayTerms `json:"agreedTerms"`
+	TaxBreakdown    []policy.TaxLine `json:"taxBreakdown"`
 }
 
 // loadReservation reads the full staff view. Returns 404 for reservations of other properties.
@@ -350,15 +366,16 @@ func loadReservation(ctx context.Context, tx pgx.Tx, propertyID, id uuid.UUID) (
 	v := &ReservationDetail{}
 	var room, disc, fee, tax, grand int64
 	var currency string
+	var terms policy.Terms
 	err := tx.QueryRow(ctx, `SELECT `+summaryCols+`, r.adults, r.children, nullif(r.notes, ''), r.discount_total_minor,
 		r.currency, r.room_total_minor, r.fee_total_minor, r.tax_total_minor, r.grand_total_minor, r.discount, r.cancel_reason,
-		r.checked_in_at, r.checked_out_at, r.cancelled_at, r.no_show_at, r.updated_at, r.version
+		r.checked_in_at, r.checked_out_at, r.cancelled_at, r.no_show_at, r.updated_at, r.version, r.policy_version_id, r.agreed_terms
 		FROM reservations r JOIN guests g ON g.id = r.primary_guest_id WHERE r.id = $1 AND r.property_id = $2`, id, propertyID).
 		Scan(&v.ReservationID, &v.PropertyID, &v.BookingReference, &v.Source, &v.Status, &v.PaymentStatus, &v.Arrival, &v.Departure,
 			&v.PrimaryGuestID, &v.PrimaryGuestName, &v.PrimaryGuestEmail, &v.RoomCount, &v.RoomNumbers, &v.ConfirmedTotal,
 			&v.OriginalTotal, &v.FolioID, &v.CreatedAt, &v.Adults, &v.Children, &v.SpecialRequests, &v.DiscountMinor,
 			&currency, &room, &fee, &tax, &grand, &v.Discount, &v.CancelReason, &v.CheckedInAt, &v.CheckedOutAt, &v.CancelledAt,
-			&v.NoShowAt, &v.UpdatedAt, &v.Version)
+			&v.NoShowAt, &v.UpdatedAt, &v.Version, &v.PolicyVersionID, &terms)
 	if db.IsNoRows(err) {
 		return nil, httpx.NotFound("reservation")
 	}
@@ -366,6 +383,8 @@ func loadReservation(ctx context.Context, tx pgx.Tx, propertyID, id uuid.UUID) (
 		return nil, err
 	}
 	disc = v.DiscountMinor
+	arrivalDate, _ := dates.Parse(v.Arrival)
+	v.AgreedTerms = stayTerms(terms, arrivalDate)
 	v.Price = PriceView{money.New(room, currency), money.New(disc, currency), money.New(fee, currency), money.New(tax, currency), money.New(grand, currency)}
 	v.BalanceDue = money.New(0, currency)
 	if v.FolioID != nil {
@@ -403,19 +422,32 @@ func loadReservation(ctx context.Context, tx pgx.Tx, propertyID, id uuid.UUID) (
 	for i, l := range v.Lines {
 		idx[l.RoomLineID] = i
 	}
-	rows, err = tx.Query(ctx, `SELECT reservation_line_id, night, rate_minor, discount_minor, tax_minor, revision, rate_source
-		FROM nightly_prices WHERE reservation_id = $1 AND superseded_at IS NULL ORDER BY night`, id)
+	rows, err = tx.Query(ctx, `SELECT np.reservation_line_id, np.night, np.rate_minor, np.discount_minor, np.tax_minor, np.revision, np.rate_source,
+		np.tax_rate_bps, np.tax_mode, l.status = 'active'
+		FROM nightly_prices np JOIN reservation_lines l ON l.id = np.reservation_line_id
+		WHERE np.reservation_id = $1 AND np.superseded_at IS NULL ORDER BY np.night`, id)
 	if err != nil {
 		return nil, err
 	}
+	var taxLines []QuoteLine
 	for rows.Next() {
 		var lineID uuid.UUID
 		var night time.Time
 		var rate, d, t int64
 		var nv NightView
-		if err := rows.Scan(&lineID, &night, &rate, &d, &t, &nv.Revision, &nv.Source); err != nil {
+		var taxBps *int64
+		var taxMode *string
+		var active bool
+		if err := rows.Scan(&lineID, &night, &rate, &d, &t, &nv.Revision, &nv.Source, &taxBps, &taxMode, &active); err != nil {
 			rows.Close()
 			return nil, err
+		}
+		if active {
+			n := Night{RateMinor: rate, DiscountMinor: d, TaxMinor: t}
+			if taxMode != nil {
+				n.TaxMode, n.TaxRateBps = *taxMode, *taxBps
+			}
+			taxLines = append(taxLines, QuoteLine{Nights: []Night{n}})
 		}
 		nv.Date, nv.Rate, nv.Discount, nv.Tax = dates.Format(night), money.New(rate, currency), money.New(d, currency), money.New(t, currency)
 		if i, ok := idx[lineID]; ok {
@@ -426,6 +458,7 @@ func loadReservation(ctx context.Context, tx pgx.Tx, propertyID, id uuid.UUID) (
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	v.TaxBreakdown = quoteTaxBreakdown(taxLines, currency)
 
 	rows, err = tx.Query(ctx, `
 		SELECT a.id, a.reservation_line_id, l.room_type_id, rt.name, a.room_id, rm.number, to_char(lower(a.stay), 'YYYY-MM-DD'),

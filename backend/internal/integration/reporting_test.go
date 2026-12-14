@@ -86,8 +86,10 @@ func newReportFixture(t *testing.T, e *testutil.Env) reportFixture {
 	w(`INSERT INTO guests (tenant_id, id, first_name, last_name) VALUES ('%s', '%s', 'Grace', 'Hopper')`, T, guest)
 	res := func(status, arrival, departure string) (string, string) {
 		r, folio := id(), id()
-		w(`INSERT INTO reservations (tenant_id, property_id, id, booking_reference, source, status, arrival, departure, adults, primary_guest_id, currency)
-			VALUES ('%s', '%s', '%s', '%s', 'walk_in', '%s', '%s', '%s', 1, '%s', 'USD')`, T, P, r, ids.BookingReference(), status, arrival, departure, guest)
+		w(`INSERT INTO reservations (tenant_id, property_id, id, booking_reference, source, status, arrival, departure, adults, primary_guest_id, currency,
+			policy_version_id, agreed_terms)
+			VALUES ('%s', '%s', '%s', '%s', 'walk_in', '%s', '%s', '%s', 1, '%s', 'USD', (SELECT id FROM policy_versions WHERE property_id = '%s' AND is_legacy), '{}')`,
+			T, P, r, ids.BookingReference(), status, arrival, departure, guest, P)
 		w(`INSERT INTO folios (tenant_id, property_id, id, reservation_id, currency) VALUES ('%s', '%s', '%s', '%s', 'USD')`, T, P, folio, r)
 		return r, folio
 	}

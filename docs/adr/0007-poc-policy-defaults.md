@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted (POC). Each item is provisional and expected to become tenant- or property-configurable as
+Accepted (POC). These defaults are the **legacy baseline** of the versioned policy engine (ADR 0010); each
+property keeps them until approved rules are published and activated. Each item is provisional and expected to become tenant- or property-configurable as
 product requirements firm up.
 
 ## Context
