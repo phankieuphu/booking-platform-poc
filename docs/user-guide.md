@@ -177,8 +177,11 @@ immutable ledger: room charges per night, credits, payments, refunds, and the ba
 
 ### Reports (anyone with `reports.read`)
 
-**Reports** (`/hotel/reports`) shows a date range (inclusive, at most 366 days) with daily, weekly, or monthly
-buckets: occupied, sellable, and out-of-service room nights, and occupancy. With `reports.financial` you also
+**Reports** (`/hotel/reports`) shows a date range (at most 366 days) with daily, weekly, or monthly
+buckets. The API accepts the exclusive `end` (preferred) or the legacy inclusive `to`; every response states
+its `calculation` (basis, version, status, date basis, and KPI definitions). `calculation=stay_night` is a
+preview pending finance sign-off that attributes revenue to realized stay nights; the default `legacy` basis
+is unchanged. The report shows occupied, sellable, and out-of-service room nights, and occupancy. With `reports.financial` you also
 see lodging revenue, fees, tax, payments, refunds, ADR, and RevPAR. Definitions are in
 [ADR 0007](adr/0007-poc-policy-defaults.md). ADR counts only checked-in and checked-out stays, and RevPAR
 excludes blocked rooms from sellable nights.

@@ -11,8 +11,10 @@ info:
     ## Conventions
     - **IDs** are UUIDv7 strings.
     - **Business dates** (`YYYY-MM-DD`) are property-local civil dates. **Timestamps** are RFC 3339 UTC.
-    - **Date ranges are half-open**: `[startDate, endDate)` / `[arrival, departure)` / `[from, to)`;
-      the end date is exclusive (the departure day is not a night). Exception: report `to` is inclusive.
+    - **Date ranges are half-open**: `[startDate, endDate)` / `[arrival, departure)` / `[from, end)`;
+      the end date is exclusive (the departure day is not a night). Compatibility exception: the
+      dashboard report still accepts its original inclusive `to`; new clients send the exclusive `end`
+      and every report response returns both (`to` inclusive, `end` exclusive).
     - **Operating policies** (`/properties/{propertyId}/policies`): published versions are immutable and
       identified by `policyVersionId`. `effectiveFrom` and `publishedAt` are UTC instants; `effectiveDate`
       is the property-local business date on which `effectiveFrom` falls. Cutoffs (`localTime`,
@@ -1696,14 +1698,20 @@ paths:
       operationId: getDashboardReport
       x-required-permission: reports.read
       description: |
-        Occupancy and revenue by business date. `to` is INCLUSIVE (max 366 days). Lodging revenue is posted room
-        charges net of room discounts and room-charge credits; ADR = lodging / occupied room nights; RevPAR = lodging /
-        sellable room nights (maintenance and out-of-service nights excluded). Ratios are null for zero denominators.
-        Money fields are null without `reports.financial`.
+        Occupancy and revenue by business date over `[from, end)` (max 366 days). Send exactly one of `end` (exclusive,
+        preferred) or the legacy inclusive `to` (compatibility path; `to` = `end` - 1 day). The response returns both and a
+        `calculation` block stating the basis, version, status, date basis, and KPI definitions.
+        `calculation=legacy` (default, approved POC baseline): lodging revenue is posted room charges net of room discounts and
+        room-charge credits by posting business date; ADR = lodging / occupied room nights; RevPAR = lodging / sellable room nights.
+        `calculation=stay_night` (**preview, pending finance sign-off**): lodging revenue follows the stay night of each room
+        charge (credits follow their charge), only for nights before today, and ADR divides revenue from occupied nights by
+        occupied nights. Ratios are null for zero denominators. Money fields are null without `reports.financial`.
       parameters:
         - { name: from, in: query, required: true, schema: { $ref: '#/components/schemas/BusinessDate' } }
-        - { name: to, in: query, required: true, schema: { $ref: '#/components/schemas/BusinessDate' } }
+        - { name: end, in: query, description: "Exclusive end date (preferred)", schema: { $ref: '#/components/schemas/BusinessDate' } }
+        - { name: to, in: query, description: "Inclusive end date (legacy compatibility; do not combine with end)", schema: { $ref: '#/components/schemas/BusinessDate' } }
         - { name: granularity, in: query, schema: { type: string, enum: [daily, weekly, monthly], default: daily } }
+        - { name: calculation, in: query, schema: { type: string, enum: [legacy, stay_night], default: legacy } }
       responses:
         '200': { description: "Report", content: { application/json: { schema: { $ref: '#/components/schemas/PropertyReportResponse' } } } }
         '401': { $ref: '#/components/responses/Unauthorized' }
@@ -3206,6 +3214,8 @@ components:
         cashRefunds: { $ref: '#/components/schemas/NullableMoney' }
         adr: { $ref: '#/components/schemas/NullableMoney' }
         revpar: { $ref: '#/components/schemas/NullableMoney' }
+        occupiedRoomRevenue: { $ref: '#/components/schemas/NullableMoney', description: "stay_night basis only: lodging revenue on occupied nights (ADR numerator)" }
+        unoccupiedRoomRevenue: { $ref: '#/components/schemas/NullableMoney', description: "stay_night basis only: lodging revenue on past nights without an occupied allocation (retained no-show/cancellation nights)" }
     PropertyReportResponse:
       type: object
       required: [propertyId, currency, timeZone, from, to, granularity, totals, periods]
@@ -3215,8 +3225,10 @@ components:
         currency: { type: string }
         timeZone: { type: string }
         from: { $ref: '#/components/schemas/BusinessDate' }
-        to: { $ref: '#/components/schemas/BusinessDate' }
+        to: { $ref: '#/components/schemas/BusinessDate', description: "Inclusive last date" }
+        end: { $ref: '#/components/schemas/BusinessDate', description: "Exclusive end date" }
         granularity: { type: string, enum: [daily, weekly, monthly] }
+        calculation: { $ref: '#/components/schemas/ReportCalculation' }
         totals: { $ref: '#/components/schemas/ReportMetrics' }
         periods:
           type: array
@@ -3239,6 +3251,24 @@ components:
         roomsCleaning: { type: integer }
         pendingHolds: { type: integer }
         lowStockMaterials: { type: integer }
+    ReportCalculation:
+      type: object
+      required: [basis, version, status, dateBasis, range, definitions]
+      properties:
+        basis: { type: string, enum: [legacy, stay_night] }
+        version: { type: string, example: legacy-v1, description: "Changes whenever a formula changes" }
+        status: { type: string, enum: [approved_baseline, preview_pending_signoff] }
+        dateBasis: { type: string, enum: [posting_business_date, stay_night] }
+        range:
+          type: object
+          required: [from, toInclusive, endExclusive, requestedWith]
+          properties:
+            from: { $ref: '#/components/schemas/BusinessDate' }
+            toInclusive: { $ref: '#/components/schemas/BusinessDate' }
+            endExclusive: { $ref: '#/components/schemas/BusinessDate' }
+            requestedWith: { type: string, enum: [to, end] }
+        definitions: { type: object, additionalProperties: { type: string }, description: "KPI name → definition, for labels beside the filters" }
+
     # Operating policies
     PolicyTaxRule:
       type: object

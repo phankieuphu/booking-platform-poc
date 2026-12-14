@@ -1690,10 +1690,14 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * @description Occupancy and revenue by business date. `to` is INCLUSIVE (max 366 days). Lodging revenue is posted room
-         *     charges net of room discounts and room-charge credits; ADR = lodging / occupied room nights; RevPAR = lodging /
-         *     sellable room nights (maintenance and out-of-service nights excluded). Ratios are null for zero denominators.
-         *     Money fields are null without `reports.financial`.
+         * @description Occupancy and revenue by business date over `[from, end)` (max 366 days). Send exactly one of `end` (exclusive,
+         *     preferred) or the legacy inclusive `to` (compatibility path; `to` = `end` - 1 day). The response returns both and a
+         *     `calculation` block stating the basis, version, status, date basis, and KPI definitions.
+         *     `calculation=legacy` (default, approved POC baseline): lodging revenue is posted room charges net of room discounts and
+         *     room-charge credits by posting business date; ADR = lodging / occupied room nights; RevPAR = lodging / sellable room nights.
+         *     `calculation=stay_night` (**preview, pending finance sign-off**): lodging revenue follows the stay night of each room
+         *     charge (credits follow their charge), only for nights before today, and ADR divides revenue from occupied nights by
+         *     occupied nights. Ratios are null for zero denominators. Money fields are null without `reports.financial`.
          */
         get: operations["getDashboardReport"];
         put?: never;
@@ -3083,6 +3087,10 @@ export interface components {
             cashRefunds: components["schemas"]["NullableMoney"];
             adr: components["schemas"]["NullableMoney"];
             revpar: components["schemas"]["NullableMoney"];
+            /** @description stay_night basis only: lodging revenue on occupied nights (ADR numerator) */
+            occupiedRoomRevenue?: components["schemas"]["NullableMoney"];
+            /** @description stay_night basis only: lodging revenue on past nights without an occupied allocation (retained no-show/cancellation nights) */
+            unoccupiedRoomRevenue?: components["schemas"]["NullableMoney"];
         };
         PropertyReportResponse: {
             propertyId: components["schemas"]["UUID"];
@@ -3090,9 +3098,13 @@ export interface components {
             currency: string;
             timeZone: string;
             from: components["schemas"]["BusinessDate"];
+            /** @description Inclusive last date */
             to: components["schemas"]["BusinessDate"];
+            /** @description Exclusive end date */
+            end?: components["schemas"]["BusinessDate"];
             /** @enum {string} */
             granularity: "daily" | "weekly" | "monthly";
+            calculation?: components["schemas"]["ReportCalculation"];
             totals: components["schemas"]["ReportMetrics"];
             periods: ({
                 periodStart: components["schemas"]["BusinessDate"];
@@ -3111,6 +3123,30 @@ export interface components {
             roomsCleaning?: number;
             pendingHolds?: number;
             lowStockMaterials?: number;
+        };
+        ReportCalculation: {
+            /** @enum {string} */
+            basis: "legacy" | "stay_night";
+            /**
+             * @description Changes whenever a formula changes
+             * @example legacy-v1
+             */
+            version: string;
+            /** @enum {string} */
+            status: "approved_baseline" | "preview_pending_signoff";
+            /** @enum {string} */
+            dateBasis: "posting_business_date" | "stay_night";
+            range: {
+                from: components["schemas"]["BusinessDate"];
+                toInclusive: components["schemas"]["BusinessDate"];
+                endExclusive: components["schemas"]["BusinessDate"];
+                /** @enum {string} */
+                requestedWith: "to" | "end";
+            };
+            /** @description KPI name → definition, for labels beside the filters */
+            definitions: {
+                [key: string]: string;
+            };
         };
         PolicyTaxRule: {
             /**
@@ -7040,8 +7076,12 @@ export interface operations {
         parameters: {
             query: {
                 from: components["schemas"]["BusinessDate"];
-                to: components["schemas"]["BusinessDate"];
+                /** @description Exclusive end date (preferred) */
+                end?: components["schemas"]["BusinessDate"];
+                /** @description Inclusive end date (legacy compatibility; do not combine with end) */
+                to?: components["schemas"]["BusinessDate"];
                 granularity?: "daily" | "weekly" | "monthly";
+                calculation?: "legacy" | "stay_night";
             };
             header?: never;
             path: {

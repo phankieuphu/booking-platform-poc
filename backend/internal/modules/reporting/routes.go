@@ -45,6 +45,10 @@ type Metrics struct {
 	CashRefunds            *money.Money `json:"cashRefunds"`
 	ADR                    *money.Money `json:"adr"`
 	RevPAR                 *money.Money `json:"revpar"`
+	// OccupiedRoomRevenue and UnoccupiedRoomRevenue split lodging revenue on the stay_night basis;
+	// they are null on the legacy basis and without reports.financial.
+	OccupiedRoomRevenue   *money.Money `json:"occupiedRoomRevenue"`
+	UnoccupiedRoomRevenue *money.Money `json:"unoccupiedRoomRevenue"`
 }
 
 // PeriodRow is a bucketed period.
@@ -62,13 +66,15 @@ type Report struct {
 	TimeZone     string      `json:"timeZone"`
 	From         string      `json:"from"`
 	To           string      `json:"to"`
+	End          string      `json:"end"`
 	Granularity  string      `json:"granularity"`
+	Calculation  Calculation `json:"calculation"`
 	Totals       Metrics     `json:"totals"`
 	Periods      []PeriodRow `json:"periods"`
 	Notes        []string    `json:"notes"`
 }
 
-func metrics(t Totals, currency string, financial bool) Metrics {
+func metrics(t Totals, currency string, financial bool, basis string) Metrics {
 	out := Metrics{OccupiedRoomNights: t.Occupied, SellableRoomNights: t.Sellable, OutOfServiceRoomNights: t.OutOfService,
 		OccupancyRate: Occupancy(t)}
 	if !financial {
@@ -83,7 +89,10 @@ func metrics(t Totals, currency string, financial bool) Metrics {
 	}
 	out.LodgingRevenue, out.FeesTotal, out.TaxTotal = m(t.Lodging), m(t.Fees), m(t.Tax)
 	out.PaymentsCollected, out.CashRefunds = m(t.Payments), m(t.Refunds)
-	out.ADR, out.RevPAR = opt(ADR(t)), opt(RevPAR(t))
+	out.ADR, out.RevPAR = opt(ADRFor(t, basis)), opt(RevPAR(t))
+	if basis == CalcStayNight {
+		out.OccupiedRoomRevenue, out.UnoccupiedRoomRevenue = m(t.OccupiedRevenue), m(t.UnoccupiedRevenue)
+	}
 	return out
 }
 
@@ -93,16 +102,29 @@ func (m *Module) dashboard(c *gin.Context) error {
 	if err != nil {
 		return err
 	}
-	to, _, err := httpx.QueryDate(c, "to", true)
+	var toP, endP *time.Time
+	if v, ok, err := httpx.QueryDate(c, "to", false); err != nil {
+		return err
+	} else if ok {
+		toP = &v
+	}
+	if v, ok, err := httpx.QueryDate(c, "end", false); err != nil {
+		return err
+	} else if ok {
+		endP = &v
+	}
+	to, requestedWith, err := ParseRange(from, toP, endP)
 	if err != nil {
 		return err
 	}
-	if to.Before(from) {
-		return httpx.Invalid(httpx.Field("to", "range", "must be on or after from"))
+	basis, err := httpx.QueryEnum(c, "calculation", CalcLegacy, CalcStayNight)
+	if err != nil {
+		return err
 	}
-	if dates.NightCount(from, to)+1 > MaxReportDays {
-		return httpx.Invalid(httpx.Field("to", "range", "reports are limited to 366 days"))
+	if basis == "" {
+		basis = CalcLegacy
 	}
+	today := prop.BusinessDate(m.Clock.Now())
 	granularity, err := httpx.QueryEnum(c, "granularity", Daily, Weekly, Monthly)
 	if err != nil {
 		return err
@@ -114,6 +136,9 @@ func (m *Module) dashboard(c *gin.Context) error {
 	err = m.DB.InTenant(c.Request.Context(), p.Scope(), func(ctx context.Context, tx pgx.Tx) error {
 		var e error
 		days, e = loadDays(ctx, tx, prop.ID, from, to)
+		if e == nil && basis == CalcStayNight {
+			e = applyStayNightBasis(ctx, tx, prop.ID, from, to, today, days)
+		}
 		return e
 	})
 	if err != nil {
@@ -126,10 +151,11 @@ func (m *Module) dashboard(c *gin.Context) error {
 		total.Add(d)
 	}
 	rep := Report{PropertyID: prop.ID, PropertyName: prop.Name, Currency: prop.Currency, TimeZone: prop.Timezone,
-		From: dates.Format(from), To: dates.Format(to), Granularity: granularity,
-		Totals: metrics(total, prop.Currency, financial), Periods: []PeriodRow{},
+		From: dates.Format(from), To: dates.Format(to), End: dates.Format(to.AddDate(0, 0, 1)), Granularity: granularity,
+		Calculation: Describe(basis, from, to, requestedWith, dates.Format(today)),
+		Totals:      metrics(total, prop.Currency, financial, basis), Periods: []PeriodRow{},
 		Notes: []string{
-			"Dates are property-local business dates; the range is inclusive of both from and to.",
+			"Dates are property-local business dates. The range is [from, end): `to` is the inclusive last date (legacy parameter) and `end` the exclusive one; both are returned.",
 			"Occupied room nights count actual stay activity: in-house and completed (checked-out or transferred-from) room allocations per night. Confirmed reservations that have not checked in, holds, no-shows, and released allocations are excluded.",
 			"Sellable room nights are active rooms minus rooms under a maintenance or out-of-service block that night.",
 			"Lodging revenue is posted room charges net of room discounts and room-charge credits, attributed to each entry's business date. Fees, taxes, payments, and refunds are reported separately by business date.",
@@ -140,9 +166,12 @@ func (m *Module) dashboard(c *gin.Context) error {
 	if !financial {
 		rep.Notes = append(rep.Notes, "Financial metrics are null because the caller lacks the reports.financial permission.")
 	}
+	if basis == CalcStayNight {
+		rep.Notes = append(rep.Notes, "PREVIEW: the stay_night basis is pending finance sign-off; lodging revenue, ADR, and RevPAR use the definitions in calculation.definitions and differ from the legacy basis.")
+	}
 	for i, t := range Aggregate(days, buckets) {
 		rep.Periods = append(rep.Periods, PeriodRow{PeriodStart: dates.Format(buckets[i].Start), PeriodEnd: dates.Format(buckets[i].End),
-			Metrics: metrics(t, prop.Currency, financial)})
+			Metrics: metrics(t, prop.Currency, financial, basis)})
 	}
 	c.JSON(http.StatusOK, rep)
 	return nil
@@ -240,4 +269,50 @@ func (m *Module) operations(c *gin.Context) error {
 	}
 	c.JSON(http.StatusOK, out)
 	return nil
+}
+
+// applyStayNightBasis replaces each day's lodging revenue with revenue attributed to the stay night
+// of the underlying room charge (credits follow the charge they reverse), splits it into occupied
+// and unoccupied revenue, and counts only realized nights (before today) for revenue and room nights. Manual room charges without a nightly price
+// keep their posting business date and count as unoccupied (no stay night to match).
+func applyStayNightBasis(ctx context.Context, tx pgx.Tx, propertyID uuid.UUID, from, to, today time.Time, days []Day) error {
+	rows, err := tx.Query(ctx, `
+		WITH ch AS (
+		  SELECT e.id, e.reservation_line_id, coalesce(np.night, e.business_date) AS night, np.id IS NOT NULL AS has_night,
+		         e.amount_minor - coalesce((SELECT sum(c.amount_minor) FROM folio_entries c WHERE c.applies_to_entry_id = e.id), 0) AS net
+		  FROM folio_entries e LEFT JOIN nightly_prices np ON np.id = e.nightly_price_id
+		  WHERE e.property_id = $1 AND e.entry_type = 'charge' AND e.category = 'room'
+		    AND coalesce(np.night, e.business_date) BETWEEN $2 AND $3 AND coalesce(np.night, e.business_date) < $4),
+		occ AS (
+		  SELECT ch.*, ch.has_night AND EXISTS (SELECT 1 FROM room_allocations a WHERE a.reservation_line_id = ch.reservation_line_id
+		         AND a.status IN ('in_house', 'completed') AND a.stay @> ch.night) AS occupied
+		  FROM ch)
+		SELECT night, coalesce(sum(net) FILTER (WHERE occupied), 0), coalesce(sum(net) FILTER (WHERE NOT occupied), 0)
+		FROM occ GROUP BY night`, propertyID, from, to, today)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	idx := map[string]int{}
+	for i := range days {
+		days[i].Lodging, days[i].OccupiedRevenue, days[i].UnoccupiedRevenue = 0, 0, 0
+		// Only realized nights (before today) count on this basis, for revenue and for room nights,
+		// so numerators and denominators cover the same nights.
+		if !days[i].Date.Before(today) {
+			days[i].Occupied, days[i].Sellable, days[i].OutOfService = 0, 0, 0
+		}
+		idx[dates.Format(days[i].Date)] = i
+	}
+	for rows.Next() {
+		var night time.Time
+		var occupied, unoccupied int64
+		if err := rows.Scan(&night, &occupied, &unoccupied); err != nil {
+			return err
+		}
+		if i, ok := idx[dates.Format(night)]; ok {
+			days[i].OccupiedRevenue, days[i].UnoccupiedRevenue = occupied, unoccupied
+			days[i].Lodging = occupied + unoccupied
+		}
+	}
+	return rows.Err()
 }
