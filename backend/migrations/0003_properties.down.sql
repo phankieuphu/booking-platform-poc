@@ -1,0 +1,11 @@
+DROP FUNCTION IF EXISTS app_resolve_public_property(text);
+DROP TABLE IF EXISTS seasonal_rules;
+DROP TABLE IF EXISTS rate_plans;
+DROP TABLE IF EXISTS room_state_history;
+DROP TABLE IF EXISTS room_blocks;
+DROP TABLE IF EXISTS rooms;
+DROP TABLE IF EXISTS room_types;
+DROP TABLE IF EXISTS floors;
+DROP TABLE IF EXISTS buildings;
+DROP TABLE IF EXISTS property_assignments;
+DROP TABLE IF EXISTS properties;

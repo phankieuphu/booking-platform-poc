@@ -1,0 +1,3008 @@
+openapi: 3.1.0
+info:
+  title: Hotel Management and Booking SaaS API
+  version: 1.0.0-poc
+  description: |
+    Shared contract for the platform, hotel, and customer portals. This document is the source of
+    truth: a behaviour change merges with its contract change and regenerated client bindings.
+    `backend/internal/server/contract_test.go` fails when a registered route is undocumented or a
+    documented operation has no route.
+
+    ## Conventions
+    - **IDs** are UUIDv7 strings.
+    - **Business dates** (`YYYY-MM-DD`) are property-local civil dates. **Timestamps** are RFC 3339 UTC.
+    - **Date ranges are half-open**: `[startDate, endDate)` / `[arrival, departure)` / `[from, to)`;
+      the end date is exclusive (the departure day is not a night). Exception: report `to` is inclusive.
+    - **Money** is `{ amountMinor, currency }`: integer minor units (max 9007199254740991, exact in a
+      JavaScript number) plus an ISO 4217 code. Each property has exactly one currency.
+    - **Collections** return `{ items, nextCursor }`. `limit` is 1-100 (default 25); pass `nextCursor`
+      back as `cursor`. Sort orders are stable (ties broken by id). Unpaginated reference lists return
+      all items with `nextCursor: null`.
+    - **Writes**: `201` for created resources, `200` for completed commands with the updated
+      representation, `202` for asynchronous payment operations (`operationId` + `statusUrl`).
+    - **Idempotency**: `Idempotency-Key` (8-200 chars of `[A-Za-z0-9._:-]`) is required on checkout
+      submission, payments, and refunds. An identical retry replays the original result; the same key
+      with a different body returns `409 IDEMPOTENCY_KEY_REUSED`.
+
+    ## Authentication and scoping
+    - `POST /api/v1/sessions` sets an HttpOnly `hotel_session` cookie and a readable `csrf_token`
+      cookie. Cookie-authenticated `POST/PUT/PATCH/DELETE` requests must send the CSRF token in the
+      `X-CSRF-Token` header (`403 CSRF_TOKEN_INVALID` otherwise). API clients may instead request
+      `issueBearerToken: true` and send `Authorization: Bearer <token>` (no CSRF header needed).
+    - A staff session is bound to one tenant (switch with `PATCH /sessions/current`). Tenant access is
+      derived from membership; path IDs are untrusted. Properties outside the caller's assignments
+      (or tenant) return `404`, never `403`. Permissions (`x-required-permission`) are checked per
+      operation and return `403` when missing for a visible resource.
+    - Platform-administrator sessions (`scope: platform`) can only use `/platform/*`, `/me`, and
+      sign-out; every platform request is audited.
+    - Public endpoints only expose published properties (by slug), opaque hold tokens, and bounded
+      lookup/status responses.
+
+    ## Errors
+    Errors are `application/problem+json` (`Problem`) with a stable UPPER_SNAKE `code`.
+    401 missing/invalid session · 403 disallowed action in visible scope · 404 inaccessible or
+    foreign record · 409 state or inventory conflict · 422 invalid fields (`fieldErrors`) ·
+    429 throttled (lookup, sign-in, registration).
+
+    ### Recovery guidance for portals
+    Recoverable locally (keep user input):
+    - `422 VALIDATION_FAILED` and other 422s: show `fieldErrors` and let the user fix fields.
+    - `409 HOLD_EXPIRED`, `INVENTORY_UNAVAILABLE`, `ROOM_UNAVAILABLE`, `HOLD_CONSUMED`: keep guest
+      details and recheck availability / create a new hold.
+    - `401 UNAUTHENTICATED`, `INVALID_CREDENTIALS`: re-authenticate.
+    - `429 RATE_LIMITED`, `503 SERVICE_UNAVAILABLE`: retry later.
+    - `202` payment operations: poll `statusUrl` until `succeeded` or `failed`.
+
+    Require refreshing server state (discard cached data and refetch):
+    - Other `409`s: `INVALID_STATE_TRANSITION`, `BUSINESS_DATE_RULE`, `VERSION_CONFLICT`,
+      `ROOM_NOT_READY`, `ROOM_BLOCK_CONFLICT`, `ROOM_HAS_ALLOCATIONS`, `INSUFFICIENT_STOCK`,
+      `REFUND_EXCEEDS_CAPTURED`, `CREDIT_EXCEEDS_CHARGE`, `FOLIO_CLOSED`, `NOTHING_TO_INVOICE`,
+      `IDEMPOTENCY_KEY_REUSED` (generate a new key only for a genuinely new request), `DUPLICATE`,
+      `SLUG_TAKEN`, `EMAIL_TAKEN`, `IN_USE`, `SELF_LOCKOUT`, `SHARED_IDENTITY`.
+    - `404 NOT_FOUND` after a tenant/property switch: clear private caches and reload `/me`.
+
+    ### Error codes
+    VALIDATION_FAILED, MALFORMED_REQUEST, UNAUTHENTICATED, INVALID_CREDENTIALS, CSRF_TOKEN_INVALID,
+    FORBIDDEN, NO_ACTIVE_MEMBERSHIP, REGISTRATION_CLOSED, NOT_FOUND, METHOD_NOT_ALLOWED, CONFLICT,
+    DUPLICATE, SLUG_TAKEN, EMAIL_TAKEN, IN_USE, SELF_LOCKOUT, SHARED_IDENTITY, VERSION_CONFLICT,
+    INVENTORY_UNAVAILABLE, ROOM_UNAVAILABLE, ROOM_NOT_READY, ROOM_BLOCK_CONFLICT, ROOM_HAS_ALLOCATIONS,
+    HOLD_EXPIRED, HOLD_CONSUMED, INVALID_STATE_TRANSITION, BUSINESS_DATE_RULE,
+    IDEMPOTENCY_KEY_REQUIRED, IDEMPOTENCY_KEY_REUSED, INSUFFICIENT_STOCK, REFUND_EXCEEDS_CAPTURED,
+    CREDIT_EXCEEDS_CHARGE, FOLIO_CLOSED, NOTHING_TO_INVOICE, PAYMENT_DECLINED, RATE_LIMITED,
+    SERVICE_UNAVAILABLE, INTERNAL_ERROR.
+
+    Fields marked "Backend extra" in schema descriptions are returned by the API but are not part of
+    the portal's original type definitions.
+servers:
+  - url: /
+security:
+  - cookieSession: []
+  - bearerAuth: []
+tags:
+  - name: Operations
+  - name: Identity
+  - name: Platform
+  - name: Tenant
+  - name: Properties
+  - name: Public booking
+  - name: Reservations
+  - name: Guests
+  - name: Billing
+  - name: Materials
+  - name: Reports
+
+paths:
+  /healthz:
+    get:
+      tags: [Operations]
+      operationId: healthz
+      summary: Process liveness
+      security: []
+      responses:
+        '200': { description: "Process is running", content: { application/json: { schema: { type: object, properties: { status: { type: string, const: ok } } } } } }
+  /readyz:
+    get:
+      tags: [Operations]
+      operationId: readyz
+      summary: Readiness of required dependencies
+      description: PostgreSQL is required. Redis is optional and reported as `ok`, `degraded`, or `disabled` without failing readiness.
+      security: []
+      responses:
+        '200': { description: "Ready", content: { application/json: { schema: { $ref: '#/components/schemas/Readiness' } } } }
+        '503': { description: "Not ready", content: { application/json: { schema: { $ref: '#/components/schemas/Readiness' } } } }
+  /api/v1/openapi.yaml:
+    get:
+      tags: [Operations]
+      operationId: getOpenApiDocument
+      summary: This OpenAPI document
+      security: []
+      responses:
+        '200': { description: "OpenAPI YAML", content: { application/yaml: { schema: { type: string } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/v1/docs:
+    get:
+      tags: [Operations]
+      operationId: getSwaggerUi
+      summary: Swagger UI for this document
+      security: []
+      responses:
+        '200': { description: "HTML page", content: { text/html: { schema: { type: string } } } }
+
+  # ---------------------------------------------------------------- Identity
+  /api/v1/businesses:
+    post:
+      tags: [Identity]
+      operationId: registerBusiness
+      summary: Register a business (tenant) and its owner
+      description: Creates the tenant, default roles (Owner, Manager, Receptionist, Housekeeping, Accountant), and the owner identity in one transaction. Without `businessSlug` a slug is derived from the name. Rate limited per client IP. Returns 403 REGISTRATION_CLOSED when the platform disables registration.
+      security: []
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/RegisterBusinessRequest' } } } }
+      responses:
+        '201': { description: "Registered", content: { application/json: { schema: { $ref: '#/components/schemas/RegisterBusinessResponse' } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /api/v1/sessions:
+    post:
+      tags: [Identity]
+      operationId: createSession
+      summary: Sign in
+      description: '`scope: platform` creates a platform-administrator session. Otherwise a staff session bound to `tenantId` or the earliest active membership. Sets `hotel_session` and `csrf_token` cookies.'
+      security: []
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CreateSessionRequest' } } } }
+      responses:
+        '201': { description: "Signed in", content: { application/json: { schema: { $ref: '#/components/schemas/SessionMeResponse' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /api/v1/platform/sessions:
+    post:
+      tags: [Platform]
+      operationId: createPlatformSession
+      summary: Sign in as platform administrator (equivalent to POST /sessions with scope=platform)
+      security: []
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [email, password], additionalProperties: false, properties: { email: { type: string, format: email }, password: { type: string }, issueBearerToken: { type: boolean } } } } }
+      responses:
+        '201': { description: "Signed in", content: { application/json: { schema: { $ref: '#/components/schemas/SessionMeResponse' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /api/v1/me:
+    get:
+      tags: [Identity]
+      operationId: getMe
+      summary: Current identity, tenant, permissions, and assigned properties
+      description: Accepts staff and platform sessions. Permissions and property assignments are resolved server-side on every request.
+      responses:
+        '200': { description: "Current session", content: { application/json: { schema: { $ref: '#/components/schemas/SessionMeResponse' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/v1/sessions/current:
+    delete:
+      tags: [Identity]
+      operationId: deleteSession
+      summary: Sign out (revokes the session and clears cookies)
+      responses:
+        '204': { description: "Signed out" }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    patch:
+      tags: [Identity]
+      operationId: switchTenant
+      summary: Switch the staff session to another tenant the identity belongs to
+      description: Backend extra. Clients must clear cached private data after switching.
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [tenantId], additionalProperties: false, properties: { tenantId: { $ref: '#/components/schemas/UUID' } } } } } }
+      responses:
+        '200': { description: "Switched", content: { application/json: { schema: { $ref: '#/components/schemas/SessionMeResponse' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+
+  # ---------------------------------------------------------------- Platform
+  /api/v1/platform/tenants:
+    get:
+      tags: [Platform]
+      operationId: listPlatformTenants
+      x-required-permission: platform.admin
+      parameters:
+        - { name: q, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { type: string, enum: [active, suspended] } }
+        - { name: sort, in: query, schema: { type: string, enum: [name, -createdAt], default: name } }
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200': { description: "Tenants", content: { application/json: { schema: { $ref: '#/components/schemas/PlatformTenantList' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/platform/tenants/{tenantId}:
+    get:
+      tags: [Platform]
+      operationId: getPlatformTenant
+      x-required-permission: platform.admin
+      parameters: [{ $ref: '#/components/parameters/TenantId' }]
+      responses:
+        '200': { description: "Tenant", content: { application/json: { schema: { $ref: '#/components/schemas/PlatformTenantDetail' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/v1/platform/properties:
+    get:
+      tags: [Platform]
+      operationId: listPlatformProperties
+      x-required-permission: platform.admin
+      parameters:
+        - { name: tenantId, in: query, schema: { $ref: '#/components/schemas/UUID' } }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: published, in: query, schema: { type: string, enum: ['true', 'false'] } }
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200': { description: "Properties", content: { application/json: { schema: { $ref: '#/components/schemas/PlatformPropertyList' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/platform/audit-events:
+    get:
+      tags: [Platform]
+      operationId: listPlatformAuditEvents
+      x-required-permission: platform.admin
+      parameters:
+        - { name: tenantId, in: query, schema: { $ref: '#/components/schemas/UUID' } }
+        - $ref: '#/components/parameters/AuditPropertyId'
+        - $ref: '#/components/parameters/AuditAction'
+        - $ref: '#/components/parameters/AuditActor'
+        - $ref: '#/components/parameters/AuditFrom'
+        - $ref: '#/components/parameters/AuditTo'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200': { description: "Audit events, newest first", content: { application/json: { schema: { $ref: '#/components/schemas/AuditEventList' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/platform/settings:
+    get:
+      tags: [Platform]
+      operationId: getPlatformSettings
+      x-required-permission: platform.admin
+      responses:
+        '200': { description: "Settings", content: { application/json: { schema: { $ref: '#/components/schemas/PlatformSettings' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    patch:
+      tags: [Platform]
+      operationId: updatePlatformSettings
+      x-required-permission: platform.admin
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/PlatformSettingsUpdate' } } } }
+      responses:
+        '200': { description: "Updated settings", content: { application/json: { schema: { $ref: '#/components/schemas/PlatformSettings' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+
+  # ---------------------------------------------------------------- Tenant administration
+  /api/v1/tenant/settings:
+    get:
+      tags: [Tenant]
+      operationId: getTenantSettings
+      x-required-permission: tenant.settings.read
+      responses:
+        '200': { description: "Settings", content: { application/json: { schema: { $ref: '#/components/schemas/TenantSettings' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    patch:
+      tags: [Tenant]
+      operationId: updateTenantSettings
+      x-required-permission: tenant.settings.write
+      description: Read-only fields (`tenantId`, `slug`, `updatedAt`) may be echoed back and are ignored.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/TenantSettingsUpdate' } } } }
+      responses:
+        '200': { description: "Updated", content: { application/json: { schema: { $ref: '#/components/schemas/TenantSettings' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/tenant/permissions:
+    get:
+      tags: [Tenant]
+      operationId: listPermissions
+      x-required-permission: staff.read
+      summary: Permission catalogue (backend extra)
+      responses:
+        '200': { description: "Permissions", content: { application/json: { schema: { type: object, required: [items, nextCursor], properties: { items: { type: array, items: { type: object, properties: { code: { type: string }, description: { type: string } } } }, nextCursor: { type: ['string', 'null'] } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/v1/tenant/roles:
+    get:
+      tags: [Tenant]
+      operationId: listRoles
+      x-required-permission: staff.read
+      responses:
+        '200': { description: "Roles", content: { application/json: { schema: { type: object, required: [items, nextCursor], properties: { items: { type: array, items: { $ref: '#/components/schemas/RoleDefinition' } }, nextCursor: { type: ['string', 'null'] } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Tenant]
+      operationId: createRole
+      x-required-permission: staff.write
+      description: A caller may only grant permissions it holds (403 otherwise).
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/RoleInput' } } } }
+      responses:
+        '201': { description: "Created", content: { application/json: { schema: { $ref: '#/components/schemas/RoleDefinition' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/tenant/roles/{roleId}:
+    patch:
+      tags: [Tenant]
+      operationId: updateRole
+      x-required-permission: staff.write
+      description: Changing the permissions of a role the caller holds returns 409 SELF_LOCKOUT.
+      parameters: [{ $ref: '#/components/parameters/RoleId' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/RoleUpdate' } } } }
+      responses:
+        '200': { description: "Updated", content: { application/json: { schema: { $ref: '#/components/schemas/RoleDefinition' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/tenant/staff:
+    get:
+      tags: [Tenant]
+      operationId: listStaff
+      x-required-permission: staff.read
+      parameters:
+        - { name: q, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { type: string, enum: [active, disabled, invited] } }
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200': { description: "Staff sorted by name", content: { application/json: { schema: { $ref: '#/components/schemas/StaffMemberList' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+    post:
+      tags: [Tenant]
+      operationId: createStaff
+      x-required-permission: staff.write
+      description: An email that already has an identity (staff of another business) is linked without changing that person's password or name; `password` is required only for new accounts. Granted role permissions must be held by the caller.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CreateStaffRequest' } } } }
+      responses:
+        '201': { description: "Created", content: { application/json: { schema: { $ref: '#/components/schemas/StaffMember' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/tenant/staff/{staffId}:
+    patch:
+      tags: [Tenant]
+      operationId: updateStaff
+      x-required-permission: staff.write
+      description: Callers cannot change their own roles or status (409 SELF_LOCKOUT). Renaming a person who also belongs to another business returns 409 SHARED_IDENTITY.
+      parameters: [{ $ref: '#/components/parameters/StaffId' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/UpdateStaffRequest' } } } }
+      responses:
+        '200': { description: "Updated", content: { application/json: { schema: { $ref: '#/components/schemas/StaffMember' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/tenant/audit-events:
+    get:
+      tags: [Tenant]
+      operationId: listTenantAuditEvents
+      x-required-permission: audit.read
+      parameters:
+        - $ref: '#/components/parameters/AuditPropertyId'
+        - $ref: '#/components/parameters/AuditAction'
+        - $ref: '#/components/parameters/AuditActor'
+        - $ref: '#/components/parameters/AuditFrom'
+        - $ref: '#/components/parameters/AuditTo'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200': { description: "Audit events, newest first", content: { application/json: { schema: { $ref: '#/components/schemas/AuditEventList' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+
+  # ---------------------------------------------------------------- Properties
+  /api/v1/properties:
+    get:
+      tags: [Properties]
+      operationId: listProperties
+      summary: Properties the caller can access (assigned, or all with properties.all)
+      parameters:
+        - { name: status, in: query, description: "Defaults to non-archived", schema: { type: string, enum: [draft, published, archived] } }
+      responses:
+        '200': { description: "Properties", content: { application/json: { schema: { type: object, required: [items, nextCursor], properties: { items: { type: array, items: { $ref: '#/components/schemas/PropertyDetail' } }, nextCursor: { type: ['string', 'null'] } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+    post:
+      tags: [Properties]
+      operationId: createProperty
+      x-required-permission: property.write
+      description: Creators without properties.all are assigned to the new property. `currency` cannot change later.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/PropertyInput' } } } }
+      responses:
+        '201': { description: "Created", content: { application/json: { schema: { $ref: '#/components/schemas/PropertyDetail' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/properties/{propertyId}:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }]
+    get:
+      tags: [Properties]
+      operationId: getProperty
+      responses:
+        '200': { description: "Property", content: { application/json: { schema: { $ref: '#/components/schemas/PropertyDetail' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Properties]
+      operationId: updateProperty
+      x-required-permission: property.write
+      description: Partial update. Read-only fields may be echoed back and are ignored. A different `currency` returns 422.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/PropertyUpdate' } } } }
+      responses:
+        '200': { description: "Updated", content: { application/json: { schema: { $ref: '#/components/schemas/PropertyDetail' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/properties/{propertyId}/buildings:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }]
+    get:
+      tags: [Properties]
+      operationId: listBuildings
+      x-required-permission: rooms.read
+      responses:
+        '200': { description: "Buildings", content: { application/json: { schema: { type: object, required: [items, nextCursor], properties: { items: { type: array, items: { $ref: '#/components/schemas/Building' } }, nextCursor: { type: ['string', 'null'] } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      tags: [Properties]
+      operationId: createBuilding
+      x-required-permission: rooms.write
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [name, code], additionalProperties: false, properties: { name: { type: string, maxLength: 120 }, code: { type: string, maxLength: 16, description: "Alphanumeric; stored upper-case" } } } } } }
+      responses:
+        '201': { description: "Created", content: { application/json: { schema: { $ref: '#/components/schemas/Building' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/properties/{propertyId}/buildings/{buildingId}:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }, { $ref: '#/components/parameters/BuildingId' }]
+    patch:
+      tags: [Properties]
+      operationId: updateBuilding
+      x-required-permission: rooms.write
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, properties: { name: { type: string }, code: { type: string } } } } } }
+      responses:
+        '200': { description: "Updated", content: { application/json: { schema: { $ref: '#/components/schemas/Building' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+    delete:
+      tags: [Properties]
+      operationId: deleteBuilding
+      x-required-permission: rooms.write
+      description: 409 IN_USE while floors or rooms reference it.
+      responses:
+        '204': { description: "Deleted" }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/v1/properties/{propertyId}/floors:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }]
+    get:
+      tags: [Properties]
+      operationId: listFloors
+      x-required-permission: rooms.read
+      parameters: [{ name: buildingId, in: query, schema: { $ref: '#/components/schemas/UUID' } }]
+      responses:
+        '200': { description: "Floors", content: { application/json: { schema: { type: object, required: [items, nextCursor], properties: { items: { type: array, items: { $ref: '#/components/schemas/Floor' } }, nextCursor: { type: ['string', 'null'] } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+    post:
+      tags: [Properties]
+      operationId: createFloor
+      x-required-permission: rooms.write
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [buildingId, name], additionalProperties: false, properties: { buildingId: { $ref: '#/components/schemas/UUID' }, name: { type: string, maxLength: 120 }, levelNumber: { type: integer, minimum: -10, maximum: 300 } } } } } }
+      responses:
+        '201': { description: "Created", content: { application/json: { schema: { $ref: '#/components/schemas/Floor' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/properties/{propertyId}/floors/{floorId}:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }, { $ref: '#/components/parameters/FloorId' }]
+    patch:
+      tags: [Properties]
+      operationId: updateFloor
+      x-required-permission: rooms.write
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, properties: { name: { type: string }, levelNumber: { type: integer } } } } } }
+      responses:
+        '200': { description: "Updated", content: { application/json: { schema: { $ref: '#/components/schemas/Floor' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+    delete:
+      tags: [Properties]
+      operationId: deleteFloor
+      x-required-permission: rooms.write
+      responses:
+        '204': { description: "Deleted" }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/v1/properties/{propertyId}/room-types:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }]
+    get:
+      tags: [Properties]
+      operationId: listRoomTypes
+      x-required-permission: rooms.read
+      responses:
+        '200': { description: "Room types by code", content: { application/json: { schema: { type: object, required: [items, nextCursor], properties: { items: { type: array, items: { $ref: '#/components/schemas/RoomType' } }, nextCursor: { type: ['string', 'null'] } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      tags: [Properties]
+      operationId: createRoomType
+      x-required-permission: rooms.write
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/RoomTypeInput' } } } }
+      responses:
+        '201': { description: "Created", content: { application/json: { schema: { $ref: '#/components/schemas/RoomType' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/properties/{propertyId}/room-types/{roomTypeId}:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }, { $ref: '#/components/parameters/RoomTypeId' }]
+    patch:
+      tags: [Properties]
+      operationId: updateRoomType
+      x-required-permission: rooms.write
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/RoomTypeUpdate' } } } }
+      responses:
+        '200': { description: "Updated", content: { application/json: { schema: { $ref: '#/components/schemas/RoomType' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+    delete:
+      tags: [Properties]
+      operationId: deleteRoomType
+      x-required-permission: rooms.write
+      responses:
+        '204': { description: "Deleted" }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/v1/properties/{propertyId}/rooms:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }]
+    get:
+      tags: [Properties]
+      operationId: listRooms
+      x-required-permission: rooms.read
+      parameters:
+        - { name: roomTypeId, in: query, schema: { $ref: '#/components/schemas/UUID' } }
+        - { name: operationalStatus, in: query, schema: { $ref: '#/components/schemas/RoomOperationalStatus' } }
+      responses:
+        '200': { description: "Rooms by number", content: { application/json: { schema: { type: object, required: [items, nextCursor], properties: { items: { type: array, items: { $ref: '#/components/schemas/Room' } }, nextCursor: { type: ['string', 'null'] } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+    post:
+      tags: [Properties]
+      operationId: createRoom
+      x-required-permission: rooms.write
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/RoomInput' } } } }
+      responses:
+        '201': { description: "Created", content: { application/json: { schema: { $ref: '#/components/schemas/Room' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/properties/{propertyId}/rooms/{roomId}:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }, { $ref: '#/components/parameters/RoomId' }]
+    patch:
+      tags: [Properties]
+      operationId: updateRoom
+      x-required-permission: rooms.write
+      description: Changing the room type or deactivating a room with current or future allocations returns 409 ROOM_HAS_ALLOCATIONS.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/RoomUpdate' } } } }
+      responses:
+        '200': { description: "Updated", content: { application/json: { schema: { $ref: '#/components/schemas/Room' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+    delete:
+      tags: [Properties]
+      operationId: deleteRoom
+      x-required-permission: rooms.write
+      responses:
+        '204': { description: "Deleted" }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/v1/properties/{propertyId}/rooms/{roomId}/status:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }, { $ref: '#/components/parameters/RoomId' }]
+    post:
+      tags: [Properties]
+      operationId: updateRoomStatus
+      x-required-permission: rooms.status.write
+      description: |
+        - `maintenance` / `out_of_service`: blocks the room for `[startDate, endDate)` (defaults: today, one night; `reason` required). 409 ROOM_BLOCK_CONFLICT when the range overlaps holds, reservations, or another block.
+        - `cleaning`: housekeeping becomes cleaning.
+        - `available`: housekeeping becomes clean and any block covering `startDate` (default today) ends there.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/RoomStatusRequest' } } } }
+      responses:
+        '200': { description: "Updated room", content: { application/json: { schema: { $ref: '#/components/schemas/Room' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/properties/{propertyId}/rooms/{roomId}/history:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }, { $ref: '#/components/parameters/RoomId' }]
+    get:
+      tags: [Properties]
+      operationId: getRoomHistory
+      x-required-permission: rooms.read
+      summary: Operational state history, newest first (max 200; backend extra)
+      responses:
+        '200': { description: "History", content: { application/json: { schema: { type: object, required: [items, nextCursor], properties: { items: { type: array, items: { $ref: '#/components/schemas/RoomStateChange' } }, nextCursor: { type: ['string', 'null'] } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/v1/properties/{propertyId}/rate-plans:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }]
+    get:
+      tags: [Properties]
+      operationId: listRatePlans
+      x-required-permission: rooms.read
+      responses:
+        '200': { description: "Rate plans", content: { application/json: { schema: { type: object, required: [items, nextCursor], properties: { items: { type: array, items: { $ref: '#/components/schemas/RatePlan' } }, nextCursor: { type: ['string', 'null'] } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      tags: [Properties]
+      operationId: createRatePlan
+      x-required-permission: rooms.write
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/RatePlanInput' } } } }
+      responses:
+        '201': { description: "Created", content: { application/json: { schema: { $ref: '#/components/schemas/RatePlan' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/properties/{propertyId}/rate-plans/{ratePlanId}:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }, { $ref: '#/components/parameters/RatePlanId' }]
+    patch:
+      tags: [Properties]
+      operationId: updateRatePlan
+      x-required-permission: rooms.write
+      description: Affects future quotes only; confirmed reservations keep their nightly price snapshots.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/RatePlanUpdate' } } } }
+      responses:
+        '200': { description: "Updated", content: { application/json: { schema: { $ref: '#/components/schemas/RatePlan' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+    delete:
+      tags: [Properties]
+      operationId: deleteRatePlan
+      x-required-permission: rooms.write
+      responses:
+        '204': { description: "Deleted" }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/v1/properties/{propertyId}/seasonal-rules:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }]
+    get:
+      tags: [Properties]
+      operationId: listSeasonalRules
+      x-required-permission: rooms.read
+      responses:
+        '200': { description: "Seasonal rules", content: { application/json: { schema: { type: object, required: [items, nextCursor], properties: { items: { type: array, items: { $ref: '#/components/schemas/SeasonalRule' } }, nextCursor: { type: ['string', 'null'] } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      tags: [Properties]
+      operationId: createSeasonalRule
+      x-required-permission: rooms.write
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/SeasonalRuleInput' } } } }
+      responses:
+        '201': { description: "Created", content: { application/json: { schema: { $ref: '#/components/schemas/SeasonalRule' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/properties/{propertyId}/seasonal-rules/{ruleId}:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }, { $ref: '#/components/parameters/RuleId' }]
+    patch:
+      tags: [Properties]
+      operationId: updateSeasonalRule
+      x-required-permission: rooms.write
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, properties: { name: { type: string }, priority: { type: integer, minimum: -1000, maximum: 1000 }, active: { type: boolean } } } } } }
+      responses:
+        '200': { description: "Updated", content: { application/json: { schema: { $ref: '#/components/schemas/SeasonalRule' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+    delete:
+      tags: [Properties]
+      operationId: deleteSeasonalRule
+      x-required-permission: rooms.write
+      responses:
+        '204': { description: "Deleted" }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/v1/properties/{propertyId}/calendar:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }]
+    get:
+      tags: [Properties]
+      operationId: getPropertyCalendar
+      x-required-permission: reservations.read
+      description: Room rows with allocation segments and maintenance/out-of-service intervals overlapping `[from, to)` (at most 93 days). Unexpired holds appear with status `hold` and null reservation fields.
+      parameters:
+        - { name: from, in: query, required: true, schema: { $ref: '#/components/schemas/BusinessDate' } }
+        - { name: to, in: query, required: true, description: "Exclusive", schema: { $ref: '#/components/schemas/BusinessDate' } }
+        - { name: roomTypeId, in: query, schema: { $ref: '#/components/schemas/UUID' } }
+      responses:
+        '200': { description: "Calendar", content: { application/json: { schema: { $ref: '#/components/schemas/PropertyCalendarResponse' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/properties/{propertyId}/room-blocks:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }]
+    get:
+      tags: [Properties]
+      operationId: listRoomBlocks
+      x-required-permission: rooms.read
+      summary: Active room blocks overlapping [from, to) (backend extra)
+      parameters:
+        - { name: from, in: query, schema: { $ref: '#/components/schemas/BusinessDate' } }
+        - { name: to, in: query, schema: { $ref: '#/components/schemas/BusinessDate' } }
+      responses:
+        '200': { description: "Blocks", content: { application/json: { schema: { type: object, required: [items, nextCursor], properties: { items: { type: array, items: { $ref: '#/components/schemas/RoomBlock' } }, nextCursor: { type: ['string', 'null'] } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+    post:
+      tags: [Properties]
+      operationId: createRoomBlock
+      x-required-permission: rooms.status.write
+      summary: Take a room out of sale for [from, to) (backend extra)
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [roomId, kind, from, to, reason], additionalProperties: false, properties: { roomId: { $ref: '#/components/schemas/UUID' }, kind: { type: string, enum: [maintenance, out_of_service] }, from: { $ref: '#/components/schemas/BusinessDate' }, to: { $ref: '#/components/schemas/BusinessDate' }, reason: { type: string, maxLength: 500 } } } } }
+      responses:
+        '201': { description: "Created", content: { application/json: { schema: { $ref: '#/components/schemas/RoomBlock' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/properties/{propertyId}/room-blocks/{blockId}/cancel:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }, { name: blockId, in: path, required: true, schema: { $ref: '#/components/schemas/UUID' } }]
+    post:
+      tags: [Properties]
+      operationId: cancelRoomBlock
+      x-required-permission: rooms.status.write
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, properties: { reason: { type: string, maxLength: 500 } } } } } }
+      responses:
+        '200': { description: "Cancelled", content: { application/json: { schema: { $ref: '#/components/schemas/RoomBlock' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ---------------------------------------------------------------- Public booking
+  /api/v1/public/properties/{slug}:
+    parameters: [{ $ref: '#/components/parameters/Slug' }]
+    get:
+      tags: [Public booking]
+      operationId: getPublicProperty
+      security: []
+      description: Published properties only; drafts, archived properties, and suspended tenants return 404.
+      responses:
+        '200': { description: "Hotel and room details", content: { application/json: { schema: { $ref: '#/components/schemas/PublicPropertyProfile' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/v1/public/properties/{slug}/availability:
+    parameters: [{ $ref: '#/components/parameters/Slug' }]
+    get:
+      tags: [Public booking]
+      operationId: getPublicAvailability
+      security: []
+      description: Counts of rooms free for the whole stay per published room type, with a per-room quote (cheapest public rate plan or base rate). Cached briefly; checkout always revalidates.
+      parameters:
+        - { name: arrival, in: query, required: true, schema: { $ref: '#/components/schemas/BusinessDate' } }
+        - { name: departure, in: query, required: true, description: "Exclusive (max 30 nights)", schema: { $ref: '#/components/schemas/BusinessDate' } }
+        - { name: adults, in: query, schema: { type: integer, minimum: 1, maximum: 40, default: 1 } }
+        - { name: children, in: query, schema: { type: integer, minimum: 0, maximum: 40, default: 0 } }
+      responses:
+        '200': { description: "Availability", content: { application/json: { schema: { $ref: '#/components/schemas/PublicAvailabilityResponse' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/public/properties/{slug}/holds:
+    parameters: [{ $ref: '#/components/parameters/Slug' }]
+    post:
+      tags: [Public booking]
+      operationId: createPublicHold
+      security: []
+      description: Provisionally reserves physical rooms for the property's hold duration (default 10 minutes) and returns an opaque hold token with an immutable itemized quote. Party members are distributed across rooms (at least one adult per room).
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CreateHoldRequest' } } } }
+      responses:
+        '201': { description: "Hold created", content: { application/json: { schema: { $ref: '#/components/schemas/CreateHoldResponse' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Not enough rooms
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              examples:
+                inventoryUnavailable: { $ref: '#/components/examples/InventoryUnavailable' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/public/properties/{slug}/bookings:
+    parameters: [{ $ref: '#/components/parameters/Slug' }]
+    post:
+      tags: [Public booking]
+      operationId: createPublicBooking
+      security: []
+      description: |
+        Confirms the held rooms at the held price. `payment.method: simulated_card` captures through the simulated provider
+        (tokens `sim_approve`, `sim_decline`, `sim_async_approve`, `sim_async_decline`, `sim_timeout`; default `sim_approve`; `amount: deposit` charges 30%).
+        Returns 201 when payment is complete, failed, or not requested; 202 while the payment is still processing
+        (`operationId` + `statusUrl` to poll `GET /api/v1/public/payment-operations/{operationId}`). Reservation and payment states
+        are independent: a declined payment leaves a confirmed, unpaid reservation.
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CreatePublicBookingRequest' } } } }
+      responses:
+        '201':
+          description: Booked (identical retries with the same Idempotency-Key return the original booking)
+          content: { application/json: { schema: { $ref: '#/components/schemas/CreatePublicBookingResponse' } } }
+        '202': { description: "Booked; payment processing", content: { application/json: { schema: { $ref: '#/components/schemas/CreatePublicBookingResponse' } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Hold expired or consumed, or Idempotency-Key reused with a different body
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              examples:
+                holdExpired: { $ref: '#/components/examples/HoldExpired' }
+                idempotencyKeyReused: { $ref: '#/components/examples/IdempotencyKeyReused' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/public/reservation-lookup:
+    post:
+      tags: [Public booking]
+      operationId: lookupPublicReservation
+      security: []
+      description: Returns a bounded view when the booking reference and primary guest email match. Unknown references and mismatched emails return the same 404. Rate limited per client IP (429).
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ReservationLookupRequest' } } } }
+      responses:
+        '200':
+          description: Reservation
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PublicReservationLookupResponse' }
+              examples:
+                found:
+                  value: { bookingReference: HB-7K2M-Q9XD-4TRA, propertyName: Harbour View, propertySlug: harbour-view, reservationState: confirmed, paymentState: paid, arrival: '2026-03-10', departure: '2026-03-12', guestName: Ada L., roomSummary: [{ roomTypeName: Standard, quantity: 2 }], confirmedTotal: { amountMinor: 40000, currency: USD }, balanceDue: { amountMinor: 0, currency: USD } }
+        '404':
+          description: No matching reservation
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              examples:
+                notFound: { value: { type: https://hotel-saas.example/problems/NOT_FOUND, title: Not Found, status: 404, code: NOT_FOUND, detail: reservation not found, requestId: 0190f1c2-7a3b-7c1d-9e2f-0123456789ab } }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /api/v1/public/payment-operations/{operationId}:
+    parameters: [{ $ref: '#/components/parameters/OperationId' }]
+    get:
+      tags: [Public booking]
+      operationId: getPublicPaymentOperation
+      security: []
+      description: Status only (no amounts or guest data) for customer checkout polling.
+      responses:
+        '200': { description: "Operation status", content: { application/json: { schema: { $ref: '#/components/schemas/AsyncOperationResponse' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ---------------------------------------------------------------- Reservations
+  /api/v1/properties/{propertyId}/availability:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }]
+    get:
+      tags: [Reservations]
+      operationId: getStaffAvailability
+      x-required-permission: reservations.read
+      description: Same shape as public availability, including unpublished room types and non-public rate plans.
+      parameters:
+        - { name: arrival, in: query, required: true, schema: { $ref: '#/components/schemas/BusinessDate' } }
+        - { name: departure, in: query, required: true, schema: { $ref: '#/components/schemas/BusinessDate' } }
+        - { name: adults, in: query, schema: { type: integer, minimum: 1, maximum: 40 } }
+        - { name: children, in: query, schema: { type: integer, minimum: 0, maximum: 40 } }
+      responses:
+        '200': { description: "Availability", content: { application/json: { schema: { $ref: '#/components/schemas/PublicAvailabilityResponse' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/properties/{propertyId}/reservations:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }]
+    get:
+      tags: [Reservations]
+      operationId: listReservations
+      x-required-permission: reservations.read
+      parameters:
+        - { name: q, in: query, description: "Booking reference substring, guest name prefix, or exact email", schema: { type: string } }
+        - { name: status, in: query, description: "Comma-separated statuses", schema: { type: string, example: 'confirmed,checked_in' } }
+        - { name: arrivalFrom, in: query, schema: { $ref: '#/components/schemas/BusinessDate' } }
+        - { name: arrivalTo, in: query, schema: { $ref: '#/components/schemas/BusinessDate' } }
+        - { name: departureFrom, in: query, schema: { $ref: '#/components/schemas/BusinessDate' } }
+        - { name: departureTo, in: query, schema: { $ref: '#/components/schemas/BusinessDate' } }
+        - { name: inHouseOn, in: query, description: "Checked-in reservations staying that night", schema: { $ref: '#/components/schemas/BusinessDate' } }
+        - { name: guestId, in: query, schema: { $ref: '#/components/schemas/UUID' } }
+        - { name: sort, in: query, schema: { type: string, enum: [arrival, -arrival, departure, -departure], default: arrival } }
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200': { description: "Reservations", content: { application/json: { schema: { $ref: '#/components/schemas/ReservationSummaryList' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+    post:
+      tags: [Reservations]
+      operationId: createStaffReservation
+      x-required-permission: reservations.write
+      description: Staff booking (e.g. walk-in). Discounts additionally require `discounts.apply`. A `roomId` assigns a specific room (quantity must be 1).
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CreateStaffReservationRequest' } } } }
+      responses:
+        '201': { description: "Confirmed reservation", content: { application/json: { schema: { $ref: '#/components/schemas/ReservationDetail' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Inventory unavailable
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              examples:
+                inventoryUnavailable: { $ref: '#/components/examples/InventoryUnavailable' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/properties/{propertyId}/reservations/{reservationId}:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }, { $ref: '#/components/parameters/ReservationId' }]
+    get:
+      tags: [Reservations]
+      operationId: getReservation
+      x-required-permission: reservations.read
+      responses:
+        '200': { description: "Reservation", content: { application/json: { schema: { $ref: '#/components/schemas/ReservationDetail' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Reservations]
+      operationId: updateReservation
+      x-required-permission: reservations.write
+      description: Edits special requests and primary guest, and changes stay dates atomically. Allocations are released and re-acquired in one transaction (same rooms when possible; in-house guests keep their room and only the departure may change). If replacement inventory is unavailable the whole change rolls back (409). Nights in both stays keep their confirmed price unless `reprice` is true; removed nights are credited and new nights posted.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ReservationUpdate' } } } }
+      responses:
+        '200': { description: "Updated", content: { application/json: { schema: { $ref: '#/components/schemas/ReservationDetail' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/StayConflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/properties/{propertyId}/reservations/{reservationId}/cancel:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }, { $ref: '#/components/parameters/ReservationId' }]
+    post:
+      tags: [Reservations]
+      operationId: cancelReservation
+      x-required-permission: reservations.write
+      description: Allowed while `confirmed`. Releases future allocation and credits posted room and tax charges; refunds are a separate billing operation.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ReasonRequest' } } } }
+      responses:
+        '200': { description: "Cancelled", content: { application/json: { schema: { $ref: '#/components/schemas/ReservationDetail' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/StayConflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/properties/{propertyId}/reservations/{reservationId}/check-in:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }, { $ref: '#/components/parameters/ReservationId' }]
+    post:
+      tags: [Reservations]
+      operationId: checkInReservation
+      x-required-permission: reservations.checkin
+      description: From the arrival date until the night before departure (property-local business date). Rooms must be clean or inspected unless `allowUnreadyRoom` (409 ROOM_NOT_READY). `roomId` assigns a room at check-in for single-room reservations.
+      requestBody: { required: false, content: { application/json: { schema: { $ref: '#/components/schemas/CheckInRequest' } } } }
+      responses:
+        '200': { description: "Checked in", content: { application/json: { schema: { $ref: '#/components/schemas/ReservationDetail' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/StayConflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/properties/{propertyId}/reservations/{reservationId}/transfer:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }, { $ref: '#/components/parameters/ReservationId' }]
+    post:
+      tags: [Reservations]
+      operationId: transferReservation
+      x-required-permission: reservations.checkin
+      description: Moves one room line (by `fromRoomId` or `lineId`). In-house stays end the current segment on the effective date (default today) and start a new one in the target room; upcoming stays move entirely. Prices are kept unless `reprice`.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/TransferRequest' } } } }
+      responses:
+        '200': { description: "Transferred", content: { application/json: { schema: { $ref: '#/components/schemas/ReservationDetail' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/StayConflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/properties/{propertyId}/reservations/{reservationId}/check-out:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }, { $ref: '#/components/parameters/ReservationId' }]
+    post:
+      tags: [Reservations]
+      operationId: checkOutReservation
+      x-required-permission: reservations.checkin
+      description: Ends occupancy and sets rooms to cleaning. Early departure truncates the allocation and credits remaining nights.
+      requestBody: { required: false, content: { application/json: { schema: { type: object, additionalProperties: false, properties: { reason: { type: string, maxLength: 500 } } } } } }
+      responses:
+        '200': { description: "Checked out", content: { application/json: { schema: { $ref: '#/components/schemas/ReservationDetail' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/StayConflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/properties/{propertyId}/reservations/{reservationId}/no-show:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }, { $ref: '#/components/parameters/ReservationId' }]
+    post:
+      tags: [Reservations]
+      operationId: markNoShowReservation
+      x-required-permission: reservations.checkin
+      description: Allowed after the property-local no-show cutoff on the arrival date. Releases allocation; the first night is retained as the no-show charge and later nights are credited.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ReasonRequest' } } } }
+      responses:
+        '200': { description: "Marked no-show", content: { application/json: { schema: { $ref: '#/components/schemas/ReservationDetail' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/StayConflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+
+  # ---------------------------------------------------------------- Guests
+  /api/v1/properties/{propertyId}/guests:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }]
+    get:
+      tags: [Guests]
+      operationId: listGuests
+      x-required-permission: guests.read
+      description: Guests created at this property or linked to its reservations, sorted by last name.
+      parameters:
+        - { name: q, in: query, schema: { type: string } }
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200': { description: "Guests", content: { application/json: { schema: { $ref: '#/components/schemas/GuestSummaryList' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+    post:
+      tags: [Guests]
+      operationId: createGuest
+      x-required-permission: guests.write
+      description: Reuses an existing tenant guest with the same email and name.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/GuestInput' } } } }
+      responses:
+        '201': { description: "Created", content: { application/json: { schema: { $ref: '#/components/schemas/GuestSummary' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/properties/{propertyId}/guests/{guestId}:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }, { $ref: '#/components/parameters/GuestId' }]
+    get:
+      tags: [Guests]
+      operationId: getGuest
+      x-required-permission: guests.read
+      responses:
+        '200': { description: "Guest with reservation history at this property", content: { application/json: { schema: { $ref: '#/components/schemas/GuestDetail' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Guests]
+      operationId: updateGuest
+      x-required-permission: guests.write
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/GuestUpdate' } } } }
+      responses:
+        '200': { description: "Updated", content: { application/json: { schema: { $ref: '#/components/schemas/GuestSummary' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+
+  # ---------------------------------------------------------------- Billing
+  /api/v1/properties/{propertyId}/folios:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }]
+    get:
+      tags: [Billing]
+      operationId: listFolios
+      x-required-permission: billing.read
+      parameters:
+        - { name: q, in: query, description: "Booking reference or guest last name", schema: { type: string } }
+        - { name: status, in: query, schema: { type: string, enum: [open, settled, closed] } }
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200': { description: "Folios", content: { application/json: { schema: { $ref: '#/components/schemas/FolioSummaryList' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/properties/{propertyId}/folios/{folioId}:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }, { $ref: '#/components/parameters/FolioId' }]
+    get:
+      tags: [Billing]
+      operationId: getFolio
+      x-required-permission: billing.read
+      responses:
+        '200': { description: "Folio", content: { application/json: { schema: { $ref: '#/components/schemas/FolioDetail' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/v1/properties/{propertyId}/reservations/{reservationId}/folio:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }, { $ref: '#/components/parameters/ReservationId' }]
+    get:
+      tags: [Billing]
+      operationId: getReservationFolio
+      x-required-permission: billing.read
+      summary: The reservation's folio (backend extra)
+      responses:
+        '200': { description: "Folio", content: { application/json: { schema: { $ref: '#/components/schemas/FolioDetail' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/v1/properties/{propertyId}/folios/{folioId}/charges:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }, { $ref: '#/components/parameters/FolioId' }]
+    post:
+      tags: [Billing]
+      operationId: postFolioCharge
+      x-required-permission: billing.collect
+      description: Posts an immutable charge (`room_charge`, `fee`, `tax`, `service_charge`) or credit (`room_discount`, `room_credit`). Credits without `appliesToEntryId` are spread across uncredited room charges in business-date order and cannot exceed the remaining amount (409 CREDIT_EXCEEDS_CHARGE).
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/PostFolioChargeRequest' } } } }
+      responses:
+        '201': { description: "Posted", content: { application/json: { schema: { $ref: '#/components/schemas/FolioDetail' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/properties/{propertyId}/folios/{folioId}/payments:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }, { $ref: '#/components/parameters/FolioId' }]
+    post:
+      tags: [Billing]
+      operationId: recordPayment
+      x-required-permission: billing.collect
+      description: |
+        `cash`, `card_terminal`, and `bank_transfer` post synchronously (201 PaymentRecord with receipt).
+        `simulated_online` goes through the provider with a stable provider operation ID: 201 if it completed during the
+        request, otherwise 202 AsyncOperationResponse (pending, or failed with `error.code` PAYMENT_DECLINED); the worker
+        reconciles interrupted operations. Identical retries with the same Idempotency-Key return the original payment
+        (201 once a pending operation has completed); a different body with the same key returns 409 IDEMPOTENCY_KEY_REUSED.
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/RecordPaymentRequest' } } } }
+      responses:
+        '201':
+          description: Payment captured (also returned for an identical replay)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PaymentRecord' }
+              examples:
+                captured: { $ref: '#/components/examples/PaymentCaptured' }
+        '202':
+          description: Payment pending or failed at the provider
+          content: { application/json: { schema: { $ref: '#/components/schemas/AsyncOperationResponse' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Key reused with a different body, or folio closed
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              examples:
+                idempotencyKeyReused: { $ref: '#/components/examples/IdempotencyKeyReused' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/properties/{propertyId}/payments/{paymentId}/refunds:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }, { name: paymentId, in: path, required: true, schema: { $ref: '#/components/schemas/UUID' } }]
+    post:
+      tags: [Billing]
+      operationId: recordRefund
+      x-required-permission: billing.refund
+      description: Refunds part or all of a captured payment. Pending plus succeeded refunds are capped at the captured amount under the payment row lock. Manual tenders refund synchronously (201); simulated online payments may return 202.
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/RecordRefundRequest' } } } }
+      responses:
+        '201':
+          description: Refunded
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RefundRecord' }
+              examples:
+                partialRefund: { $ref: '#/components/examples/PartialRefund' }
+        '202': { description: "Refund pending", content: { application/json: { schema: { $ref: '#/components/schemas/AsyncOperationResponse' } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Refund exceeds the refundable amount, payment not captured, or key reused
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              examples:
+                refundExceeds: { $ref: '#/components/examples/RefundExceedsCaptured' }
+                idempotencyKeyReused: { $ref: '#/components/examples/IdempotencyKeyReused' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/properties/{propertyId}/payment-operations/{operationId}:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }, { $ref: '#/components/parameters/OperationId' }]
+    get:
+      tags: [Billing]
+      operationId: getPaymentOperation
+      x-required-permission: billing.read
+      responses:
+        '200': { description: "Operation with result (PaymentRecord or RefundRecord) or error", content: { application/json: { schema: { $ref: '#/components/schemas/AsyncOperationResponse' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/v1/properties/{propertyId}/folios/{folioId}/invoices:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }, { $ref: '#/components/parameters/FolioId' }]
+    post:
+      tags: [Billing]
+      operationId: issueInvoice
+      x-required-permission: billing.collect
+      description: Snapshots the folio's charges and credits into an immutable invoice with the next sequential per-property number (`INV-000001`). 409 NOTHING_TO_INVOICE when there are no charges.
+      requestBody: { required: false, content: { application/json: { schema: { type: object } } } }
+      responses:
+        '201': { description: "Issued", content: { application/json: { schema: { $ref: '#/components/schemas/InvoiceDetail' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/v1/properties/{propertyId}/invoices:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }]
+    get:
+      tags: [Billing]
+      operationId: listInvoices
+      x-required-permission: billing.read
+      summary: Invoices, optionally for one folio (backend extra)
+      parameters: [{ name: folioId, in: query, schema: { $ref: '#/components/schemas/UUID' } }]
+      responses:
+        '200': { description: "Invoices", content: { application/json: { schema: { type: object, required: [items, nextCursor], properties: { items: { type: array, items: { $ref: '#/components/schemas/InvoiceSummary' } }, nextCursor: { type: ['string', 'null'] } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/properties/{propertyId}/invoices/{invoiceId}:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }, { name: invoiceId, in: path, required: true, schema: { $ref: '#/components/schemas/UUID' } }]
+    get:
+      tags: [Billing]
+      operationId: getInvoice
+      x-required-permission: billing.read
+      responses:
+        '200': { description: "Invoice", content: { application/json: { schema: { $ref: '#/components/schemas/InvoiceDetail' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/v1/properties/{propertyId}/receipts/{receiptId}:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }, { name: receiptId, in: path, required: true, schema: { $ref: '#/components/schemas/UUID' } }]
+    get:
+      tags: [Billing]
+      operationId: getReceipt
+      x-required-permission: billing.read
+      responses:
+        '200': { description: "Receipt", content: { application/json: { schema: { $ref: '#/components/schemas/ReceiptDetail' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ---------------------------------------------------------------- Materials
+  /api/v1/properties/{propertyId}/materials:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }]
+    get:
+      tags: [Materials]
+      operationId: listMaterials
+      x-required-permission: inventory.read
+      parameters:
+        - { name: q, in: query, schema: { type: string } }
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200': { description: "Materials", content: { application/json: { schema: { type: object, required: [items, nextCursor], properties: { items: { type: array, items: { $ref: '#/components/schemas/MaterialItem' } }, nextCursor: { type: ['string', 'null'] } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+    post:
+      tags: [Materials]
+      operationId: createMaterial
+      x-required-permission: inventory.write
+      description: Materials are a tenant catalogue; the category and unit are created on first use; the reorder threshold applies to this property. SKUs are upper-cased.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/MaterialInput' } } } }
+      responses:
+        '201': { description: "Created", content: { application/json: { schema: { $ref: '#/components/schemas/MaterialItem' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/properties/{propertyId}/materials/{materialId}:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }, { name: materialId, in: path, required: true, schema: { $ref: '#/components/schemas/UUID' } }]
+    patch:
+      tags: [Materials]
+      operationId: updateMaterial
+      x-required-permission: inventory.write
+      summary: Update a material (backend extra; base unit and scale are fixed)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/MaterialUpdate' } } } }
+      responses:
+        '200': { description: "Updated", content: { application/json: { schema: { $ref: '#/components/schemas/MaterialItem' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/properties/{propertyId}/suppliers:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }]
+    get:
+      tags: [Materials]
+      operationId: listSuppliers
+      x-required-permission: inventory.read
+      responses:
+        '200': { description: "Suppliers (tenant-wide)", content: { application/json: { schema: { type: object, required: [items, nextCursor], properties: { items: { type: array, items: { $ref: '#/components/schemas/Supplier' } }, nextCursor: { type: ['string', 'null'] } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      tags: [Materials]
+      operationId: createSupplier
+      x-required-permission: inventory.write
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/SupplierInput' } } } }
+      responses:
+        '201': { description: "Created", content: { application/json: { schema: { $ref: '#/components/schemas/Supplier' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/properties/{propertyId}/storage-locations:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }]
+    get:
+      tags: [Materials]
+      operationId: listStorageLocations
+      x-required-permission: inventory.read
+      responses:
+        '200': { description: "Locations", content: { application/json: { schema: { type: object, required: [items, nextCursor], properties: { items: { type: array, items: { $ref: '#/components/schemas/StorageLocation' } }, nextCursor: { type: ['string', 'null'] } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      tags: [Materials]
+      operationId: createStorageLocation
+      x-required-permission: inventory.write
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CodeNameInput' } } } }
+      responses:
+        '201': { description: "Created", content: { application/json: { schema: { $ref: '#/components/schemas/StorageLocation' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/properties/{propertyId}/departments:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }]
+    get:
+      tags: [Materials]
+      operationId: listDepartments
+      x-required-permission: inventory.read
+      responses:
+        '200': { description: "Departments", content: { application/json: { schema: { type: object, required: [items, nextCursor], properties: { items: { type: array, items: { $ref: '#/components/schemas/Department' } }, nextCursor: { type: ['string', 'null'] } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      tags: [Materials]
+      operationId: createDepartment
+      x-required-permission: inventory.write
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CodeNameInput' } } } }
+      responses:
+        '201': { description: "Created", content: { application/json: { schema: { $ref: '#/components/schemas/Department' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/properties/{propertyId}/stock-balances:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }]
+    get:
+      tags: [Materials]
+      operationId: listStockBalances
+      x-required-permission: inventory.read
+      parameters:
+        - { name: q, in: query, schema: { type: string } }
+        - { name: lowStockOnly, in: query, schema: { type: boolean } }
+        - { name: locationId, in: query, schema: { $ref: '#/components/schemas/UUID' } }
+        - { name: materialId, in: query, description: "Backend extra", schema: { $ref: '#/components/schemas/UUID' } }
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200': { description: "Balances", content: { application/json: { schema: { type: object, required: [items, nextCursor], properties: { items: { type: array, items: { $ref: '#/components/schemas/StockBalance' } }, nextCursor: { type: ['string', 'null'] } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/properties/{propertyId}/stock-movements:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }]
+    get:
+      tags: [Materials]
+      operationId: listStockMovements
+      x-required-permission: inventory.read
+      description: Newest first. A transfer pair is presented as one row.
+      parameters:
+        - { name: materialId, in: query, schema: { $ref: '#/components/schemas/UUID' } }
+        - { name: movementType, in: query, schema: { $ref: '#/components/schemas/StockMovementType' } }
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200': { description: "Movements", content: { application/json: { schema: { type: object, required: [items, nextCursor], properties: { items: { type: array, items: { $ref: '#/components/schemas/StockMovement' } }, nextCursor: { type: ['string', 'null'] } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+    post:
+      tags: [Materials]
+      operationId: createStockMovement
+      x-required-permission: inventory.write
+      description: |
+        Balances and ledger rows are written in one transaction under balance row locks. `receipt` adds to
+        `toLocationId`; `consumption` and `waste` take from `fromLocationId` (consumption may be attributed to a
+        department and room); `transfer` moves between locations (paired entries); `adjustment` takes a signed quantity.
+        Overdrawing returns 409 INSUFFICIENT_STOCK with `availableQuantity`. Crossing below the reorder threshold emits a
+        low-stock event.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CreateStockMovementRequest' } } } }
+      responses:
+        '201': { description: "Recorded", content: { application/json: { schema: { $ref: '#/components/schemas/CreateStockMovementResponse' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/properties/{propertyId}/low-stock-alerts:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }]
+    get:
+      tags: [Materials]
+      operationId: listLowStockAlerts
+      x-required-permission: inventory.read
+      responses:
+        '200': { description: "Materials below their reorder threshold", content: { application/json: { schema: { type: object, required: [items, nextCursor], properties: { items: { type: array, items: { $ref: '#/components/schemas/LowStockAlert' } }, nextCursor: { type: ['string', 'null'] } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ---------------------------------------------------------------- Reports
+  /api/v1/properties/{propertyId}/reports/dashboard:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }]
+    get:
+      tags: [Reports]
+      operationId: getDashboardReport
+      x-required-permission: reports.read
+      description: |
+        Occupancy and revenue by business date. `to` is INCLUSIVE (max 366 days). Lodging revenue is posted room
+        charges net of room discounts and room-charge credits; ADR = lodging / occupied room nights; RevPAR = lodging /
+        sellable room nights (maintenance and out-of-service nights excluded). Ratios are null for zero denominators.
+        Money fields are null without `reports.financial`.
+      parameters:
+        - { name: from, in: query, required: true, schema: { $ref: '#/components/schemas/BusinessDate' } }
+        - { name: to, in: query, required: true, schema: { $ref: '#/components/schemas/BusinessDate' } }
+        - { name: granularity, in: query, schema: { type: string, enum: [daily, weekly, monthly], default: daily } }
+      responses:
+        '200': { description: "Report", content: { application/json: { schema: { $ref: '#/components/schemas/PropertyReportResponse' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /api/v1/properties/{propertyId}/reports/operations:
+    parameters: [{ $ref: '#/components/parameters/PropertyId' }]
+    get:
+      tags: [Reports]
+      operationId: getOperationsReport
+      x-required-permission: reports.read
+      summary: Front-desk snapshot for one business date (backend extra; default property-local today)
+      parameters: [{ name: date, in: query, schema: { $ref: '#/components/schemas/BusinessDate' } }]
+      responses:
+        '200': { description: "Snapshot", content: { application/json: { schema: { $ref: '#/components/schemas/OperationsReport' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+
+components:
+  securitySchemes:
+    cookieSession:
+      type: apiKey
+      in: cookie
+      name: hotel_session
+      description: HttpOnly session cookie. Unsafe methods also require the `csrf_token` cookie value in the `X-CSRF-Token` header.
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: "Session token returned when signing in with `issueBearerToken: true`. No CSRF header required."
+
+  parameters:
+    PropertyId: { name: propertyId, in: path, required: true, description: "Must be in the caller's tenant and assignments (404 otherwise)", schema: { $ref: '#/components/schemas/UUID' } }
+    TenantId: { name: tenantId, in: path, required: true, schema: { $ref: '#/components/schemas/UUID' } }
+    RoleId: { name: roleId, in: path, required: true, schema: { $ref: '#/components/schemas/UUID' } }
+    StaffId: { name: staffId, in: path, required: true, description: "Membership ID", schema: { $ref: '#/components/schemas/UUID' } }
+    BuildingId: { name: buildingId, in: path, required: true, schema: { $ref: '#/components/schemas/UUID' } }
+    FloorId: { name: floorId, in: path, required: true, schema: { $ref: '#/components/schemas/UUID' } }
+    RoomTypeId: { name: roomTypeId, in: path, required: true, schema: { $ref: '#/components/schemas/UUID' } }
+    RoomId: { name: roomId, in: path, required: true, schema: { $ref: '#/components/schemas/UUID' } }
+    RatePlanId: { name: ratePlanId, in: path, required: true, schema: { $ref: '#/components/schemas/UUID' } }
+    RuleId: { name: ruleId, in: path, required: true, schema: { $ref: '#/components/schemas/UUID' } }
+    ReservationId: { name: reservationId, in: path, required: true, schema: { $ref: '#/components/schemas/UUID' } }
+    GuestId: { name: guestId, in: path, required: true, schema: { $ref: '#/components/schemas/UUID' } }
+    FolioId: { name: folioId, in: path, required: true, schema: { $ref: '#/components/schemas/UUID' } }
+    OperationId: { name: operationId, in: path, required: true, schema: { $ref: '#/components/schemas/UUID' } }
+    Slug: { name: slug, in: path, required: true, schema: { type: string, pattern: '^[a-z0-9][a-z0-9-]{1,62}$' } }
+    Limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+    Cursor: { name: cursor, in: query, description: "Opaque `nextCursor` from the previous page", schema: { type: string } }
+    IdempotencyKey: { name: Idempotency-Key, in: header, required: true, description: 'Missing → 400 IDEMPOTENCY_KEY_REQUIRED', schema: { type: string, pattern: '^[A-Za-z0-9._:-]{8,200}$' } }
+    AuditPropertyId: { name: propertyId, in: query, schema: { $ref: '#/components/schemas/UUID' } }
+    AuditAction: { name: action, in: query, description: "Exact action or prefix (e.g. `reservation`)", schema: { type: string } }
+    AuditActor: { name: actor, in: query, description: "Actor email substring", schema: { type: string } }
+    AuditFrom: { name: from, in: query, description: "Inclusive UTC date", schema: { $ref: '#/components/schemas/BusinessDate' } }
+    AuditTo: { name: to, in: query, description: "Inclusive UTC date", schema: { $ref: '#/components/schemas/BusinessDate' } }
+
+  responses:
+    BadRequest:
+      description: Malformed request or missing Idempotency-Key
+      content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+    Unauthorized:
+      description: Missing or invalid authentication (UNAUTHENTICATED, INVALID_CREDENTIALS)
+      content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+    Forbidden:
+      description: Missing permission, CSRF failure, or disallowed action in visible scope
+      content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+    NotFound:
+      description: Missing, inaccessible, or foreign record
+      content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+    Conflict:
+      description: State or uniqueness conflict
+      content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+    StayConflict:
+      description: Invalid stay transition, business-date rule, room unavailable, or room not ready
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+          examples:
+            invalidTransition: { $ref: '#/components/examples/InvalidStateTransition' }
+            inventoryUnavailable: { $ref: '#/components/examples/InventoryUnavailable' }
+    Unprocessable:
+      description: Invalid fields
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+          examples:
+            validation: { value: { type: https://hotel-saas.example/problems/VALIDATION_FAILED, title: Unprocessable Entity, status: 422, code: VALIDATION_FAILED, detail: one or more fields are invalid, requestId: 0190f1c2-7a3b-7c1d-9e2f-0123456789ab, fieldErrors: [{ field: departure, code: range, message: departure must be after arrival }] } }
+    TooManyRequests:
+      description: Throttled (RATE_LIMITED)
+      content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+
+  examples:
+    HoldExpired:
+      summary: Hold expired before checkout
+      value: { type: https://hotel-saas.example/problems/HOLD_EXPIRED, title: Conflict, status: 409, code: HOLD_EXPIRED, detail: the hold has expired; check availability again, requestId: 0190f1c2-7a3b-7c1d-9e2f-0123456789ab, expiredAt: '2026-03-02T15:10:00Z' }
+    InventoryUnavailable:
+      summary: Not enough rooms of a type
+      value: { type: https://hotel-saas.example/problems/INVENTORY_UNAVAILABLE, title: Conflict, status: 409, code: INVENTORY_UNAVAILABLE, detail: not enough rooms are available for those dates, requestId: 0190f1c2-7a3b-7c1d-9e2f-0123456789ab, unavailable: [{ roomTypeId: 0190f1c2-0000-7000-8000-000000000001, requested: 3, available: 1 }] }
+    InvalidStateTransition:
+      summary: Command not allowed in the current state
+      value: { type: https://hotel-saas.example/problems/INVALID_STATE_TRANSITION, title: Conflict, status: 409, code: INVALID_STATE_TRANSITION, detail: cannot check out a reservation that is confirmed, requestId: 0190f1c2-7a3b-7c1d-9e2f-0123456789ab, currentStatus: confirmed }
+    IdempotencyKeyReused:
+      summary: Same Idempotency-Key, different body
+      value: { type: https://hotel-saas.example/problems/IDEMPOTENCY_KEY_REUSED, title: Conflict, status: 409, code: IDEMPOTENCY_KEY_REUSED, detail: this Idempotency-Key was already used with a different request, requestId: 0190f1c2-7a3b-7c1d-9e2f-0123456789ab }
+    PaymentCaptured:
+      summary: Captured payment (an identical replay returns the same paymentId)
+      value: { paymentId: 0190f1c2-0000-7000-8000-0000000000a1, folioId: 0190f1c2-0000-7000-8000-0000000000f1, amount: { amountMinor: 20000, currency: USD }, refundedTotal: { amountMinor: 0, currency: USD }, method: cash, status: captured, providerOperationId: op_0190f1c2-0000-7000-8000-0000000000a1, receiptId: 0190f1c2-0000-7000-8000-0000000000c1, createdAt: '2026-03-02T15:00:00Z' }
+    PartialRefund:
+      summary: Partial refund of a captured payment
+      value: { refundId: 0190f1c2-0000-7000-8000-0000000000b1, paymentId: 0190f1c2-0000-7000-8000-0000000000a1, amount: { amountMinor: 5000, currency: USD }, reason: Late check-in compensation, status: succeeded, receiptId: 0190f1c2-0000-7000-8000-0000000000c2, createdAt: '2026-03-02T16:00:00Z' }
+    RefundExceedsCaptured:
+      summary: Cumulative refunds would exceed the captured amount
+      value: { type: https://hotel-saas.example/problems/REFUND_EXCEEDS_CAPTURED, title: Conflict, status: 409, code: REFUND_EXCEEDS_CAPTURED, detail: refund exceeds the refundable amount (15000 of 20000 already refunded or pending), requestId: 0190f1c2-7a3b-7c1d-9e2f-0123456789ab, refundableMinor: 5000 }
+
+  schemas:
+    UUID: { type: string, format: uuid, description: "UUIDv7" }
+    BusinessDate: { type: string, format: date, pattern: '^\d{4}-\d{2}-\d{2}$', description: "Property-local civil date YYYY-MM-DD" }
+    Timestamp: { type: string, format: date-time, description: "RFC 3339 UTC" }
+    Money:
+      type: object
+      required: [amountMinor, currency]
+      properties:
+        amountMinor: { type: integer, minimum: -9007199254740991, maximum: 9007199254740991, description: "Integer minor units" }
+        currency: { type: string, pattern: '^[A-Z]{3}$' }
+    NullableMoney:
+      oneOf: [{ $ref: '#/components/schemas/Money' }, { type: 'null' }]
+    Decimal: { type: number, description: "Exact decimal quantity in the material's base unit (at most the material's decimal places)" }
+    NextCursor: { type: ['string', 'null'] }
+    FieldError:
+      type: object
+      required: [field, code, message]
+      properties: { field: { type: string, description: "JSON path such as roomLines[0].quantity" }, code: { type: string }, message: { type: string } }
+    Problem:
+      type: object
+      required: [type, title, status, code, detail, requestId]
+      description: application/problem+json. Some problems add context members (e.g. expiredAt, unavailable, refundableMinor, availableQuantity, currentStatus, currentVersion, conflictingReservations).
+      properties:
+        type: { type: string }
+        title: { type: string }
+        status: { type: integer }
+        code: { type: string }
+        detail: { type: string }
+        requestId: { type: string }
+        fieldErrors: { type: array, items: { $ref: '#/components/schemas/FieldError' } }
+      additionalProperties: true
+    Readiness:
+      type: object
+      properties:
+        status: { type: string, enum: [ready, not_ready] }
+        checks: { type: object, properties: { postgres: { type: string }, schemaVersion: { type: integer }, redis: { type: string, enum: [ok, degraded, disabled] } } }
+
+    # Identity
+    RegisterBusinessRequest:
+      type: object
+      required: [businessName, ownerFullName, ownerEmail, ownerPassword]
+      additionalProperties: false
+      properties:
+        businessName: { type: string, maxLength: 200 }
+        legalName: { type: string, maxLength: 200 }
+        businessSlug: { type: string, pattern: '^[a-z0-9][a-z0-9-]{1,62}$', description: "Backend extra; derived from the name when omitted" }
+        ownerFullName: { type: string, maxLength: 200 }
+        ownerEmail: { type: string, format: email }
+        ownerPassword: { type: string, minLength: 10, maxLength: 200 }
+        defaultCurrency: { type: string, pattern: '^[A-Z]{3}$' }
+        defaultTimeZone: { type: string, description: "IANA time zone" }
+    RegisterBusinessResponse:
+      type: object
+      required: [tenantId, ownerId, businessName]
+      properties:
+        tenantId: { $ref: '#/components/schemas/UUID' }
+        ownerId: { $ref: '#/components/schemas/UUID' }
+        businessName: { type: string }
+        slug: { type: string, description: "Backend extra" }
+        membershipId: { $ref: '#/components/schemas/UUID' }
+    CreateSessionRequest:
+      type: object
+      required: [email, password]
+      additionalProperties: false
+      properties:
+        email: { type: string, format: email }
+        password: { type: string }
+        scope: { type: string, enum: [platform, hotel] }
+        tenantId: { $ref: '#/components/schemas/UUID' }
+        issueBearerToken: { type: boolean, description: "Backend extra; returns `token` for Authorization headers" }
+    AssignedProperty:
+      type: object
+      required: [propertyId, name, slug, currency, timeZone, published]
+      properties:
+        propertyId: { $ref: '#/components/schemas/UUID' }
+        name: { type: string }
+        slug: { type: string }
+        currency: { type: string }
+        timeZone: { type: string }
+        published: { type: boolean }
+    SessionMeResponse:
+      type: object
+      required: [identityId, email, fullName, tenantId, isPlatformAdmin, roleNames, permissions, assignedProperties]
+      properties:
+        identityId: { $ref: '#/components/schemas/UUID' }
+        email: { type: string }
+        fullName: { type: string }
+        tenantId: { type: ['string', 'null'], format: uuid }
+        tenantName: { type: ['string', 'null'] }
+        isPlatformAdmin: { type: boolean }
+        roleNames: { type: array, items: { type: string } }
+        permissions: { type: array, items: { type: string }, description: 'Permission codes; platform sessions report `platform.admin`' }
+        assignedProperties: { type: array, items: { $ref: '#/components/schemas/AssignedProperty' } }
+        allProperties: { type: boolean, description: "Backend extra (properties.all)" }
+        tenants: { type: array, description: "Backend extra; tenants for the switcher", items: { type: object, properties: { tenantId: { $ref: '#/components/schemas/UUID' }, name: { type: string } } } }
+        csrfToken: { type: string, description: "Backend extra; same value as the csrf_token cookie" }
+        expiresAt: { $ref: '#/components/schemas/Timestamp' }
+        token: { type: string, description: "Backend extra; only with issueBearerToken" }
+
+    # Platform
+    PlatformTenantSummary:
+      type: object
+      required: [tenantId, name, status, propertyCount, activeStaffCount, createdAt]
+      properties:
+        tenantId: { $ref: '#/components/schemas/UUID' }
+        name: { type: string }
+        legalName: { type: string }
+        slug: { type: string, description: "Backend extra" }
+        status: { type: string, enum: [active, suspended] }
+        propertyCount: { type: integer }
+        activeStaffCount: { type: integer }
+        createdAt: { $ref: '#/components/schemas/Timestamp' }
+    PlatformTenantList:
+      type: object
+      required: [items, nextCursor]
+      properties: { items: { type: array, items: { $ref: '#/components/schemas/PlatformTenantSummary' } }, nextCursor: { $ref: '#/components/schemas/NextCursor' } }
+    PlatformPropertySummary:
+      type: object
+      required: [propertyId, tenantId, name, slug, currency, timeZone, roomCount, published, createdAt]
+      properties:
+        propertyId: { $ref: '#/components/schemas/UUID' }
+        tenantId: { $ref: '#/components/schemas/UUID' }
+        tenantName: { type: string }
+        name: { type: string }
+        slug: { type: string }
+        currency: { type: string }
+        timeZone: { type: string }
+        roomCount: { type: integer }
+        published: { type: boolean }
+        status: { type: string, enum: [draft, published, archived], description: "Backend extra" }
+        createdAt: { $ref: '#/components/schemas/Timestamp' }
+    PlatformPropertyList:
+      type: object
+      required: [items, nextCursor]
+      properties: { items: { type: array, items: { $ref: '#/components/schemas/PlatformPropertySummary' } }, nextCursor: { $ref: '#/components/schemas/NextCursor' } }
+    PlatformTenantDetail:
+      allOf:
+        - $ref: '#/components/schemas/PlatformTenantSummary'
+        - type: object
+          required: [properties]
+          properties:
+            supportEmail: { type: ['string', 'null'] }
+            brandingPrimaryColor: { type: ['string', 'null'] }
+            properties: { type: array, items: { $ref: '#/components/schemas/PlatformPropertySummary' } }
+    AuditEvent:
+      type: object
+      required: [auditEventId, action, resourceType, occurredAt]
+      properties:
+        auditEventId: { $ref: '#/components/schemas/UUID' }
+        tenantId: { type: ['string', 'null'], format: uuid }
+        propertyId: { type: ['string', 'null'], format: uuid }
+        actorIdentityId: { type: ['string', 'null'], format: uuid }
+        actorEmail: { type: ['string', 'null'] }
+        action: { type: string }
+        resourceType: { type: string }
+        resourceId: { type: ['string', 'null'] }
+        reason: { type: ['string', 'null'] }
+        requestId: { type: ['string', 'null'] }
+        occurredAt: { $ref: '#/components/schemas/Timestamp' }
+        metadata: { type: object, additionalProperties: true }
+    AuditEventList:
+      type: object
+      required: [items, nextCursor]
+      properties: { items: { type: array, items: { $ref: '#/components/schemas/AuditEvent' } }, nextCursor: { $ref: '#/components/schemas/NextCursor' } }
+    PlatformSettings:
+      type: object
+      required: [defaultHoldMinutes, lookupRateLimitPerMinute, allowNewTenantRegistrations]
+      properties:
+        defaultHoldMinutes: { type: integer }
+        lookupRateLimitPerMinute: { type: integer }
+        allowNewTenantRegistrations: { type: boolean }
+        maintenanceBanner: { type: ['string', 'null'] }
+        updatedAt: { type: ['string', 'null'], format: date-time }
+    PlatformSettingsUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        defaultHoldMinutes: { type: integer, minimum: 1, maximum: 60 }
+        lookupRateLimitPerMinute: { type: integer, minimum: 1, maximum: 1000 }
+        allowNewTenantRegistrations: { type: boolean }
+        maintenanceBanner: { type: string, maxLength: 500 }
+        updatedAt: { type: string, description: "Ignored" }
+
+    # Tenant
+    TenantSettings:
+      type: object
+      required: [tenantId, businessName, legalName, supportEmail, brandPrimaryColor, defaultHoldMinutes]
+      properties:
+        tenantId: { $ref: '#/components/schemas/UUID' }
+        businessName: { type: string }
+        legalName: { type: string }
+        slug: { type: string, description: "Backend extra" }
+        supportEmail: { type: string }
+        brandPrimaryColor: { type: string }
+        logoUrl: { type: ['string', 'null'] }
+        invoiceFooterText: { type: ['string', 'null'] }
+        defaultHoldMinutes: { type: integer }
+        defaultCurrency: { type: ['string', 'null'], description: "Backend extra" }
+        defaultTimeZone: { type: ['string', 'null'], description: "Backend extra" }
+        updatedAt: { $ref: '#/components/schemas/Timestamp' }
+    TenantSettingsUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        businessName: { type: string, maxLength: 200 }
+        legalName: { type: string, maxLength: 200 }
+        supportEmail: { type: string, format: email }
+        brandPrimaryColor: { type: string, description: "Hex colour such as '#1f4b99'" }
+        logoUrl: { type: string, format: uri }
+        invoiceFooterText: { type: string, maxLength: 1000 }
+        defaultHoldMinutes: { type: integer, minimum: 1, maximum: 60 }
+        defaultCurrency: { type: string }
+        defaultTimeZone: { type: string }
+        tenantId: { type: string, description: "Ignored" }
+        slug: { type: string, description: "Ignored" }
+        updatedAt: { type: string, description: "Ignored" }
+    RoleDefinition:
+      type: object
+      required: [roleId, name, description, permissions]
+      properties:
+        roleId: { $ref: '#/components/schemas/UUID' }
+        name: { type: string }
+        description: { type: string }
+        permissions: { type: array, items: { type: string } }
+        isSystem: { type: boolean, description: "Backend extra" }
+    RoleInput:
+      type: object
+      required: [name, permissions]
+      additionalProperties: false
+      properties:
+        name: { type: string, maxLength: 80 }
+        description: { type: string, maxLength: 300 }
+        permissions: { type: array, maxItems: 50, items: { type: string } }
+    RoleUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        name: { type: string, maxLength: 80 }
+        description: { type: string, maxLength: 300 }
+        permissions: { type: array, items: { type: string } }
+    StaffMember:
+      type: object
+      required: [staffId, identityId, fullName, email, status, roleIds, roleNames, permissions, assignedPropertyIds, createdAt]
+      properties:
+        staffId: { $ref: '#/components/schemas/UUID' }
+        identityId: { $ref: '#/components/schemas/UUID' }
+        fullName: { type: string }
+        email: { type: string }
+        status: { type: string, enum: [active, disabled] }
+        roleIds: { type: array, items: { $ref: '#/components/schemas/UUID' } }
+        roleNames: { type: array, items: { type: string } }
+        permissions: { type: array, items: { type: string } }
+        assignedPropertyIds: { type: array, items: { $ref: '#/components/schemas/UUID' } }
+        createdAt: { $ref: '#/components/schemas/Timestamp' }
+    StaffMemberList:
+      type: object
+      required: [items, nextCursor]
+      properties: { items: { type: array, items: { $ref: '#/components/schemas/StaffMember' } }, nextCursor: { $ref: '#/components/schemas/NextCursor' } }
+    CreateStaffRequest:
+      type: object
+      required: [fullName, email, roleIds]
+      additionalProperties: false
+      properties:
+        fullName: { type: string, maxLength: 200 }
+        email: { type: string, format: email }
+        password: { type: string, minLength: 10, description: "Required for a new account" }
+        roleIds: { type: array, minItems: 1, maxItems: 10, items: { $ref: '#/components/schemas/UUID' } }
+        assignedPropertyIds: { type: array, items: { $ref: '#/components/schemas/UUID' } }
+    UpdateStaffRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        fullName: { type: string }
+        status: { type: string, enum: [active, disabled] }
+        roleIds: { type: array, minItems: 1, items: { $ref: '#/components/schemas/UUID' } }
+        assignedPropertyIds: { type: array, items: { $ref: '#/components/schemas/UUID' } }
+
+    # Properties
+    PropertyDetail:
+      type: object
+      required: [propertyId, tenantId, name, slug, currency, timeZone, arrivalCutoffTime, noShowCutoffTime, holdDurationMinutes, published]
+      properties:
+        propertyId: { $ref: '#/components/schemas/UUID' }
+        tenantId: { $ref: '#/components/schemas/UUID' }
+        name: { type: string }
+        slug: { type: string }
+        description: { type: string }
+        address: { type: string }
+        currency: { type: string }
+        timeZone: { type: string, description: "IANA time zone" }
+        arrivalCutoffTime: { type: string, pattern: '^\d{2}:\d{2}$' }
+        noShowCutoffTime: { type: string, pattern: '^\d{2}:\d{2}$' }
+        holdDurationMinutes: { type: integer }
+        published: { type: boolean }
+        status: { type: string, enum: [draft, published, archived], description: "Backend extra" }
+        checkInTime: { type: string, description: "Backend extra" }
+        checkOutTime: { type: string, description: "Backend extra" }
+        taxRateBps: { type: integer, description: "Backend extra; tax in basis points (default 0)" }
+        contactEmail: { type: ['string', 'null'] }
+        contactPhone: { type: ['string', 'null'] }
+        amenities: { type: array, items: { type: string } }
+        createdAt: { $ref: '#/components/schemas/Timestamp' }
+    PropertyInput:
+      type: object
+      required: [name, slug, currency, timeZone]
+      additionalProperties: false
+      properties:
+        name: { type: string, maxLength: 200 }
+        slug: { type: string, pattern: '^[a-z0-9][a-z0-9-]{1,62}$' }
+        currency: { type: string, pattern: '^[A-Z]{3}$' }
+        timeZone: { type: string }
+        description: { type: string, maxLength: 5000 }
+        address: { type: string, maxLength: 1000 }
+        arrivalCutoffTime: { type: string, description: 'HH:MM (default 22:00)' }
+        noShowCutoffTime: { type: string, description: 'HH:MM (default 23:00)' }
+        holdDurationMinutes: { type: integer, minimum: 1, maximum: 60 }
+        published: { type: boolean }
+        checkInTime: { type: string }
+        checkOutTime: { type: string }
+        taxRateBps: { type: integer, minimum: 0, maximum: 10000 }
+        contactEmail: { type: string, format: email }
+        contactPhone: { type: string }
+        amenities: { type: array, items: { type: string } }
+    PropertyUpdate:
+      type: object
+      additionalProperties: false
+      description: All fields optional. propertyId, tenantId, slug, createdAt are ignored.
+      properties:
+        name: { type: string }
+        description: { type: string }
+        address: { type: string }
+        timeZone: { type: string }
+        currency: { type: string, description: "Must equal the current currency" }
+        arrivalCutoffTime: { type: string }
+        noShowCutoffTime: { type: string }
+        holdDurationMinutes: { type: integer, minimum: 1, maximum: 60 }
+        published: { type: boolean }
+        status: { type: string, enum: [draft, published, archived] }
+        checkInTime: { type: string }
+        checkOutTime: { type: string }
+        taxRateBps: { type: integer, minimum: 0, maximum: 10000 }
+        contactEmail: { type: string }
+        contactPhone: { type: string }
+        amenities: { type: array, items: { type: string } }
+        propertyId: { type: string }
+        tenantId: { type: string }
+        slug: { type: string }
+        createdAt: { type: string }
+    Building:
+      type: object
+      required: [buildingId, propertyId, name, code]
+      properties: { buildingId: { $ref: '#/components/schemas/UUID' }, propertyId: { $ref: '#/components/schemas/UUID' }, name: { type: string }, code: { type: string } }
+    Floor:
+      type: object
+      required: [floorId, buildingId, propertyId, name, levelNumber]
+      properties: { floorId: { $ref: '#/components/schemas/UUID' }, buildingId: { $ref: '#/components/schemas/UUID' }, propertyId: { $ref: '#/components/schemas/UUID' }, name: { type: string }, levelNumber: { type: integer } }
+    RoomType:
+      type: object
+      required: [roomTypeId, propertyId, name, code, maxOccupancy, baseRate, amenities]
+      properties:
+        roomTypeId: { $ref: '#/components/schemas/UUID' }
+        propertyId: { $ref: '#/components/schemas/UUID' }
+        name: { type: string }
+        code: { type: string }
+        description: { type: string }
+        maxOccupancy: { type: integer }
+        baseRate: { $ref: '#/components/schemas/Money' }
+        amenities: { type: array, items: { type: string } }
+        maxAdults: { type: integer, description: "Backend extra" }
+        maxChildren: { type: integer, description: "Backend extra" }
+        isPublished: { type: boolean, description: "Backend extra" }
+        roomCount: { type: integer, description: "Backend extra; active rooms" }
+    RoomTypeInput:
+      type: object
+      required: [name, code, maxOccupancy, currency]
+      additionalProperties: false
+      properties:
+        name: { type: string }
+        code: { type: string, maxLength: 16, description: "Stored upper-case" }
+        description: { type: string }
+        maxOccupancy: { type: integer, minimum: 1, maximum: 40 }
+        baseRateMinor: { type: integer, minimum: 0 }
+        currency: { type: string, description: "Must equal the property currency" }
+        amenities: { type: array, items: { type: string } }
+        maxAdults: { type: integer, description: "Default maxOccupancy" }
+        maxChildren: { type: integer, description: "Default maxOccupancy - 1" }
+        isPublished: { type: boolean }
+    RoomTypeUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        name: { type: string }
+        description: { type: string }
+        maxOccupancy: { type: integer }
+        baseRateMinor: { type: integer }
+        currency: { type: string }
+        amenities: { type: array, items: { type: string } }
+        maxAdults: { type: integer }
+        maxChildren: { type: integer }
+        isPublished: { type: boolean }
+    RoomOperationalStatus: { type: string, enum: [available, cleaning, maintenance, out_of_service] }
+    Room:
+      type: object
+      required: [roomId, propertyId, roomTypeId, roomNumber, operationalStatus]
+      description: operationalStatus is derived for the property-local business date (block, then housekeeping).
+      properties:
+        roomId: { $ref: '#/components/schemas/UUID' }
+        propertyId: { $ref: '#/components/schemas/UUID' }
+        roomTypeId: { $ref: '#/components/schemas/UUID' }
+        roomTypeName: { type: string }
+        buildingId: { type: ['string', 'null'], format: uuid }
+        floorId: { type: ['string', 'null'], format: uuid }
+        roomNumber: { type: string }
+        operationalStatus: { $ref: '#/components/schemas/RoomOperationalStatus' }
+        notes: { type: ['string', 'null'] }
+        housekeepingStatus: { type: string, enum: [clean, dirty, cleaning, inspected], description: "Backend extra" }
+        isActive: { type: boolean, description: "Backend extra" }
+    RoomInput:
+      type: object
+      required: [roomTypeId, roomNumber]
+      additionalProperties: false
+      properties:
+        roomTypeId: { $ref: '#/components/schemas/UUID' }
+        roomNumber: { type: string, maxLength: 20 }
+        buildingId: { $ref: '#/components/schemas/UUID' }
+        floorId: { $ref: '#/components/schemas/UUID' }
+        notes: { type: string }
+    RoomUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        roomNumber: { type: string }
+        roomTypeId: { $ref: '#/components/schemas/UUID' }
+        buildingId: { $ref: '#/components/schemas/UUID' }
+        floorId: { $ref: '#/components/schemas/UUID' }
+        isActive: { type: boolean }
+        notes: { type: string }
+    RoomStatusRequest:
+      type: object
+      required: [status]
+      additionalProperties: false
+      properties:
+        status: { $ref: '#/components/schemas/RoomOperationalStatus' }
+        startDate: { $ref: '#/components/schemas/BusinessDate' }
+        endDate: { $ref: '#/components/schemas/BusinessDate', description: "Exclusive" }
+        reason: { type: string, maxLength: 500 }
+    RoomStateChange:
+      type: object
+      properties:
+        id: { $ref: '#/components/schemas/UUID' }
+        changeType: { type: string, enum: [housekeeping, block, occupancy] }
+        from: { type: ['string', 'null'] }
+        to: { type: ['string', 'null'] }
+        reason: { type: string }
+        actorId: { type: ['string', 'null'], format: uuid }
+        occurredAt: { $ref: '#/components/schemas/Timestamp' }
+    RoomBlock:
+      type: object
+      properties:
+        id: { $ref: '#/components/schemas/UUID' }
+        roomId: { $ref: '#/components/schemas/UUID' }
+        roomNumber: { type: string }
+        kind: { type: string, enum: [maintenance, out_of_service] }
+        from: { $ref: '#/components/schemas/BusinessDate' }
+        to: { $ref: '#/components/schemas/BusinessDate' }
+        reason: { type: string }
+        status: { type: string, enum: [active, cancelled] }
+        createdAt: { $ref: '#/components/schemas/Timestamp' }
+    RatePlan:
+      type: object
+      required: [ratePlanId, propertyId, roomTypeId, name, code, nightlyRate, refundable, active]
+      properties:
+        ratePlanId: { $ref: '#/components/schemas/UUID' }
+        propertyId: { $ref: '#/components/schemas/UUID' }
+        roomTypeId: { $ref: '#/components/schemas/UUID' }
+        name: { type: string }
+        code: { type: string }
+        nightlyRate: { $ref: '#/components/schemas/Money' }
+        refundable: { type: boolean }
+        active: { type: boolean }
+        isPublic: { type: boolean, description: "Backend extra; non-public plans are staff-only" }
+    RatePlanInput:
+      type: object
+      required: [roomTypeId, name, code, currency]
+      additionalProperties: false
+      properties:
+        roomTypeId: { $ref: '#/components/schemas/UUID' }
+        name: { type: string }
+        code: { type: string, maxLength: 24 }
+        nightlyRateMinor: { type: integer, minimum: 0 }
+        currency: { type: string }
+        refundable: { type: boolean }
+        isPublic: { type: boolean }
+    RatePlanUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        name: { type: string }
+        nightlyRateMinor: { type: integer, minimum: 0 }
+        currency: { type: string }
+        refundable: { type: boolean }
+        active: { type: boolean }
+        isPublic: { type: boolean }
+    SeasonalRule:
+      type: object
+      required: [seasonalRuleId, propertyId, name, startDate, endDate, adjustmentType, adjustmentValue]
+      description: Applies to stay nights in [startDate, endDate). The highest-priority matching rule wins.
+      properties:
+        seasonalRuleId: { $ref: '#/components/schemas/UUID' }
+        propertyId: { $ref: '#/components/schemas/UUID' }
+        ratePlanId: { type: ['string', 'null'], format: uuid }
+        roomTypeId: { type: ['string', 'null'], format: uuid }
+        name: { type: string }
+        startDate: { $ref: '#/components/schemas/BusinessDate' }
+        endDate: { $ref: '#/components/schemas/BusinessDate' }
+        adjustmentType: { type: string, enum: [fixed_minor, percentage, override_minor], description: "override_minor is a backend extra" }
+        adjustmentValue: { type: number, description: 'percentage: percent (12.5 = +12.5%); fixed_minor: minor units added; override_minor: replacement rate' }
+        daysOfWeek: { type: integer, description: 'Backend extra; bitmask Monday=1 … Sunday=64 (127 = all)' }
+        priority: { type: integer, description: "Backend extra" }
+        active: { type: boolean, description: "Backend extra" }
+    SeasonalRuleInput:
+      type: object
+      required: [name, startDate, endDate, adjustmentType, adjustmentValue]
+      additionalProperties: false
+      properties:
+        name: { type: string }
+        roomTypeId: { $ref: '#/components/schemas/UUID' }
+        ratePlanId: { $ref: '#/components/schemas/UUID' }
+        startDate: { $ref: '#/components/schemas/BusinessDate' }
+        endDate: { $ref: '#/components/schemas/BusinessDate' }
+        adjustmentType: { type: string, enum: [fixed_minor, percentage, override_minor] }
+        adjustmentValue: { type: number }
+        daysOfWeek: { type: integer, minimum: 1, maximum: 127 }
+        priority: { type: integer }
+    PropertyCalendarResponse:
+      type: object
+      required: [propertyId, from, to, currency, timeZone, rooms]
+      properties:
+        propertyId: { $ref: '#/components/schemas/UUID' }
+        from: { $ref: '#/components/schemas/BusinessDate' }
+        to: { $ref: '#/components/schemas/BusinessDate' }
+        currency: { type: string }
+        timeZone: { type: string }
+        rooms:
+          type: array
+          items:
+            type: object
+            required: [roomId, roomNumber, roomTypeId, roomTypeName, operationalStatus, allocations, operationalIntervals]
+            properties:
+              roomId: { $ref: '#/components/schemas/UUID' }
+              roomNumber: { type: string }
+              roomTypeId: { $ref: '#/components/schemas/UUID' }
+              roomTypeName: { type: string }
+              floorName: { type: ['string', 'null'] }
+              operationalStatus: { $ref: '#/components/schemas/RoomOperationalStatus' }
+              housekeepingStatus: { type: string, description: "Backend extra" }
+              isActive: { type: boolean, description: "Backend extra" }
+              allocations:
+                type: array
+                items:
+                  type: object
+                  required: [allocationId, reservationId, bookingReference, guestName, status, startDate, endDate]
+                  properties:
+                    allocationId: { $ref: '#/components/schemas/UUID' }
+                    reservationId: { type: ['string', 'null'], format: uuid, description: "null for holds" }
+                    bookingReference: { type: ['string', 'null'] }
+                    guestName: { type: ['string', 'null'] }
+                    status: { $ref: '#/components/schemas/ReservationStatusWithHold' }
+                    startDate: { $ref: '#/components/schemas/BusinessDate' }
+                    endDate: { $ref: '#/components/schemas/BusinessDate' }
+              operationalIntervals:
+                type: array
+                items:
+                  type: object
+                  required: [intervalId, status, startDate, endDate, reason]
+                  properties:
+                    intervalId: { $ref: '#/components/schemas/UUID' }
+                    status: { type: string, enum: [maintenance, out_of_service] }
+                    startDate: { $ref: '#/components/schemas/BusinessDate' }
+                    endDate: { $ref: '#/components/schemas/BusinessDate' }
+                    reason: { type: ['string', 'null'] }
+
+    # Public booking
+    PublicPropertyProfile:
+      type: object
+      required: [propertyId, slug, name, currency, timeZone, roomTypes]
+      properties:
+        propertyId: { $ref: '#/components/schemas/UUID' }
+        slug: { type: string }
+        name: { type: string }
+        description: { type: string }
+        address: { type: string }
+        currency: { type: string }
+        timeZone: { type: string }
+        checkInTime: { type: string }
+        checkOutTime: { type: string }
+        brandPrimaryColor: { type: ['string', 'null'] }
+        logoUrl: { type: ['string', 'null'] }
+        roomTypes:
+          type: array
+          items:
+            type: object
+            required: [roomTypeId, name, code, maxOccupancy, startingRate, amenities]
+            properties:
+              roomTypeId: { $ref: '#/components/schemas/UUID' }
+              name: { type: string }
+              code: { type: string }
+              description: { type: string }
+              maxOccupancy: { type: integer }
+              startingRate: { $ref: '#/components/schemas/Money' }
+              amenities: { type: array, items: { type: string } }
+              imageUrl: { type: ['string', 'null'] }
+              maxAdults: { type: integer, description: "Backend extra" }
+              maxChildren: { type: integer, description: "Backend extra" }
+        amenities: { type: array, items: { type: string }, description: "Backend extra" }
+        contactEmail: { type: ['string', 'null'], description: "Backend extra" }
+        contactPhone: { type: ['string', 'null'], description: "Backend extra" }
+        holdMinutes: { type: integer, description: "Backend extra" }
+        today: { $ref: '#/components/schemas/BusinessDate', description: "Backend extra; property-local business date" }
+    PublicAvailabilityResponse:
+      type: object
+      required: [slug, arrival, departure, nights, adults, children, currency, roomTypes]
+      properties:
+        slug: { type: string }
+        arrival: { $ref: '#/components/schemas/BusinessDate' }
+        departure: { $ref: '#/components/schemas/BusinessDate' }
+        nights: { type: integer }
+        adults: { type: integer }
+        children: { type: integer }
+        currency: { type: string }
+        canAccommodateParty: { type: boolean, description: "Backend extra" }
+        roomTypes:
+          type: array
+          items:
+            type: object
+            required: [roomTypeId, roomTypeName, code, maxOccupancy, availableCount, nightlyBreakdown, totalPerRoom, amenities]
+            properties:
+              roomTypeId: { $ref: '#/components/schemas/UUID' }
+              roomTypeName: { type: string }
+              code: { type: string }
+              maxOccupancy: { type: integer }
+              availableCount: { type: integer }
+              nightlyBreakdown:
+                type: array
+                items:
+                  type: object
+                  required: [businessDate, rate, tax]
+                  properties: { businessDate: { $ref: '#/components/schemas/BusinessDate' }, rate: { $ref: '#/components/schemas/Money' }, tax: { $ref: '#/components/schemas/Money' } }
+              totalPerRoom: { $ref: '#/components/schemas/Money' }
+              amenities: { type: array, items: { type: string } }
+              description: { type: string, description: Backend extra }
+              maxAdults: { type: integer, description: "Backend extra" }
+              maxChildren: { type: integer, description: "Backend extra" }
+              ratePlanId: { type: ['string', 'null'], format: uuid, description: "Backend extra; plan used for the quote" }
+    CreateHoldRequest:
+      type: object
+      required: [arrival, departure, adults, roomLines]
+      additionalProperties: false
+      properties:
+        arrival: { $ref: '#/components/schemas/BusinessDate' }
+        departure: { $ref: '#/components/schemas/BusinessDate' }
+        adults: { type: integer, minimum: 1, maximum: 40 }
+        children: { type: integer, minimum: 0, maximum: 40 }
+        roomLines:
+          type: array
+          minItems: 1
+          maxItems: 10
+          description: At most 10 rooms in total
+          items:
+            type: object
+            required: [roomTypeId, quantity]
+            additionalProperties: false
+            properties: { roomTypeId: { $ref: '#/components/schemas/UUID' }, quantity: { type: integer, minimum: 1, maximum: 10 }, ratePlanId: { $ref: '#/components/schemas/UUID' } }
+    QuoteRoom:
+      type: object
+      description: Backend extra; one physical room in a quote
+      properties:
+        lineNo: { type: integer }
+        roomTypeId: { $ref: '#/components/schemas/UUID' }
+        roomTypeName: { type: string }
+        ratePlanId: { type: ['string', 'null'], format: uuid }
+        adults: { type: integer }
+        children: { type: integer }
+        nights:
+          type: array
+          items:
+            type: object
+            properties: { date: { $ref: '#/components/schemas/BusinessDate' }, rate: { $ref: '#/components/schemas/Money' }, discount: { $ref: '#/components/schemas/Money' }, tax: { $ref: '#/components/schemas/Money' } }
+        subtotal: { $ref: '#/components/schemas/Money' }
+    CreateHoldResponse:
+      type: object
+      required: [holdToken, expiresAt, arrival, departure, lines, roomSubtotal, feesTotal, taxTotal, grandTotal]
+      properties:
+        holdToken: { type: string, description: "Opaque; send with the booking" }
+        expiresAt: { $ref: '#/components/schemas/Timestamp' }
+        arrival: { $ref: '#/components/schemas/BusinessDate' }
+        departure: { $ref: '#/components/schemas/BusinessDate' }
+        lines:
+          type: array
+          items:
+            type: object
+            required: [roomTypeId, roomTypeName, quantity, nights, subtotal]
+            properties:
+              roomTypeId: { $ref: '#/components/schemas/UUID' }
+              roomTypeName: { type: string }
+              ratePlanId: { type: ['string', 'null'], format: uuid }
+              quantity: { type: integer }
+              nights: { type: integer }
+              subtotal: { $ref: '#/components/schemas/Money' }
+        roomSubtotal: { $ref: '#/components/schemas/Money' }
+        feesTotal: { $ref: '#/components/schemas/Money' }
+        taxTotal: { $ref: '#/components/schemas/Money' }
+        grandTotal: { $ref: '#/components/schemas/Money' }
+        discountTotal: { $ref: '#/components/schemas/Money', description: "Backend extra" }
+        rooms: { type: array, items: { $ref: '#/components/schemas/QuoteRoom' } }
+    CreatePublicBookingRequest:
+      type: object
+      required: [holdToken, primaryGuest]
+      additionalProperties: false
+      properties:
+        holdToken: { type: string }
+        primaryGuest:
+          type: object
+          required: [firstName, lastName, email]
+          additionalProperties: false
+          properties: { firstName: { type: string }, lastName: { type: string }, email: { type: string, format: email }, phone: { type: string } }
+        additionalGuests:
+          type: array
+          maxItems: 40
+          items: { type: object, required: [firstName, lastName], additionalProperties: false, properties: { firstName: { type: string }, lastName: { type: string } } }
+        specialRequests: { type: string, maxLength: 2000 }
+        payment:
+          type: object
+          required: [method]
+          additionalProperties: false
+          properties:
+            method: { type: string, enum: [simulated_card, pay_at_property] }
+            simulatorToken: { type: string, enum: [sim_approve, sim_decline, sim_async_approve, sim_async_decline, sim_timeout] }
+            amount: { type: string, enum: [full, deposit], description: "Backend extra; deposit = 30%" }
+    CreatePublicBookingResponse:
+      type: object
+      required: [bookingReference, reservationId, reservationState, paymentState, confirmedTotal, arrival, departure, propertyName]
+      properties:
+        bookingReference: { type: string, example: HB-7K2M-Q9XD-4TRA }
+        reservationId: { $ref: '#/components/schemas/UUID' }
+        reservationState: { $ref: '#/components/schemas/ReservationStatus' }
+        paymentState: { type: string, enum: [unpaid, pending, partially_paid, paid, refunded, failed] }
+        confirmedTotal: { $ref: '#/components/schemas/Money' }
+        arrival: { $ref: '#/components/schemas/BusinessDate' }
+        departure: { $ref: '#/components/schemas/BusinessDate' }
+        propertyName: { type: string }
+        operationId: { type: ['string', 'null'], format: uuid }
+        statusUrl: { type: ['string', 'null'] }
+        paymentAmount: { $ref: '#/components/schemas/Money', description: "Backend extra" }
+        paymentFailureCode: { type: string, description: "Backend extra" }
+    ReservationLookupRequest:
+      type: object
+      required: [bookingReference, email]
+      additionalProperties: false
+      properties: { bookingReference: { type: string }, email: { type: string, format: email } }
+    PublicReservationLookupResponse:
+      type: object
+      required: [bookingReference, propertyName, propertySlug, reservationState, paymentState, arrival, departure, guestName, roomSummary, confirmedTotal, balanceDue]
+      properties:
+        bookingReference: { type: string }
+        propertyName: { type: string }
+        propertySlug: { type: string }
+        reservationState: { $ref: '#/components/schemas/ReservationStatus' }
+        paymentState: { $ref: '#/components/schemas/PaymentStatus' }
+        arrival: { $ref: '#/components/schemas/BusinessDate' }
+        departure: { $ref: '#/components/schemas/BusinessDate' }
+        guestName: { type: string, description: "First name and last initial" }
+        roomSummary: { type: array, items: { type: object, required: [roomTypeName, quantity], properties: { roomTypeName: { type: string }, quantity: { type: integer } } } }
+        confirmedTotal: { $ref: '#/components/schemas/Money' }
+        balanceDue: { $ref: '#/components/schemas/Money' }
+    AsyncOperationResponse:
+      type: object
+      required: [operationId, statusUrl, status]
+      properties:
+        operationId: { $ref: '#/components/schemas/UUID' }
+        statusUrl: { type: string }
+        status: { type: string, enum: [pending, succeeded, failed] }
+        result: { oneOf: [{ $ref: '#/components/schemas/PaymentRecord' }, { $ref: '#/components/schemas/RefundRecord' }], description: "Staff endpoint only" }
+        error: { $ref: '#/components/schemas/Problem', description: 'Present when failed (code PAYMENT_DECLINED)' }
+
+    # Reservations
+    ReservationStatus: { type: string, enum: [confirmed, checked_in, checked_out, cancelled, no_show] }
+    ReservationStatusWithHold: { type: string, enum: [hold, confirmed, checked_in, checked_out, cancelled, no_show] }
+    PaymentStatus: { type: string, enum: [unpaid, partially_paid, paid, refunded] }
+    ReservationSource: { type: string, enum: [direct_web, walk_in, phone, corporate, other] }
+    ReservationSummary:
+      type: object
+      required: [reservationId, propertyId, bookingReference, source, status, paymentStatus, arrival, departure, primaryGuestId, primaryGuestName, roomCount, roomNumbers, confirmedTotal, createdAt]
+      properties:
+        reservationId: { $ref: '#/components/schemas/UUID' }
+        propertyId: { $ref: '#/components/schemas/UUID' }
+        bookingReference: { type: string }
+        source: { $ref: '#/components/schemas/ReservationSource' }
+        status: { $ref: '#/components/schemas/ReservationStatus' }
+        paymentStatus: { $ref: '#/components/schemas/PaymentStatus' }
+        arrival: { $ref: '#/components/schemas/BusinessDate' }
+        departure: { $ref: '#/components/schemas/BusinessDate' }
+        primaryGuestId: { $ref: '#/components/schemas/UUID' }
+        primaryGuestName: { type: string }
+        primaryGuestEmail: { type: ['string', 'null'] }
+        roomCount: { type: integer }
+        roomNumbers: { type: array, items: { type: string } }
+        confirmedTotal: { $ref: '#/components/schemas/Money' }
+        originalTotal: { $ref: '#/components/schemas/NullableMoney', description: "Total at booking when a change repriced the stay" }
+        folioId: { type: ['string', 'null'], format: uuid }
+        createdAt: { $ref: '#/components/schemas/Timestamp' }
+    ReservationSummaryList:
+      type: object
+      required: [items, nextCursor]
+      properties: { items: { type: array, items: { $ref: '#/components/schemas/ReservationSummary' } }, nextCursor: { $ref: '#/components/schemas/NextCursor' } }
+    ReservationDetail:
+      allOf:
+        - $ref: '#/components/schemas/ReservationSummary'
+        - type: object
+          required: [adults, children, assignments, guests, history]
+          properties:
+            adults: { type: integer }
+            children: { type: integer }
+            specialRequests: { type: ['string', 'null'] }
+            discountMinor: { type: integer }
+            assignments:
+              type: array
+              items:
+                type: object
+                required: [allocationId, roomLineId, roomTypeId, roomTypeName, roomId, roomNumber, startDate, endDate, nightlySnapshotTotal]
+                properties:
+                  allocationId: { $ref: '#/components/schemas/UUID' }
+                  roomLineId: { $ref: '#/components/schemas/UUID' }
+                  roomTypeId: { $ref: '#/components/schemas/UUID' }
+                  roomTypeName: { type: string }
+                  roomId: { $ref: '#/components/schemas/UUID' }
+                  roomNumber: { type: string }
+                  startDate: { $ref: '#/components/schemas/BusinessDate' }
+                  endDate: { $ref: '#/components/schemas/BusinessDate' }
+                  nightlySnapshotTotal: { $ref: '#/components/schemas/Money' }
+                  status: { type: string, enum: [confirmed, in_house, completed], description: "Backend extra" }
+            guests: { type: array, items: { $ref: '#/components/schemas/GuestSummary' } }
+            history:
+              type: array
+              items:
+                type: object
+                required: [eventId, action, actorEmail, reason, occurredAt]
+                properties:
+                  eventId: { $ref: '#/components/schemas/UUID' }
+                  action: { type: string }
+                  actorEmail: { type: ['string', 'null'] }
+                  reason: { type: ['string', 'null'] }
+                  occurredAt: { $ref: '#/components/schemas/Timestamp' }
+            lines:
+              type: array
+              description: Backend extra; room lines with current nightly price snapshots
+              items:
+                type: object
+                properties:
+                  roomLineId: { $ref: '#/components/schemas/UUID' }
+                  lineNo: { type: integer }
+                  roomTypeId: { $ref: '#/components/schemas/UUID' }
+                  roomTypeName: { type: string }
+                  ratePlanId: { type: ['string', 'null'], format: uuid }
+                  adults: { type: integer }
+                  children: { type: integer }
+                  status: { type: string, enum: [active, cancelled] }
+                  nights:
+                    type: array
+                    items:
+                      type: object
+                      properties: { date: { $ref: '#/components/schemas/BusinessDate' }, rate: { $ref: '#/components/schemas/Money' }, discount: { $ref: '#/components/schemas/Money' }, tax: { $ref: '#/components/schemas/Money' }, revision: { type: integer }, source: { type: string } }
+            price:
+              type: object
+              description: Backend extra
+              properties: { roomTotal: { $ref: '#/components/schemas/Money' }, discountTotal: { $ref: '#/components/schemas/Money' }, feeTotal: { $ref: '#/components/schemas/Money' }, taxTotal: { $ref: '#/components/schemas/Money' }, grandTotal: { $ref: '#/components/schemas/Money' } }
+            discount: { oneOf: [{ type: 'null' }, { type: object, properties: { kind: { type: string, enum: [percent, amount] }, value: { type: integer }, reason: { type: string } } }], description: "Backend extra" }
+            balanceDue: { $ref: '#/components/schemas/Money', description: "Backend extra" }
+            cancelReason: { type: ['string', 'null'] }
+            checkedInAt: { type: ['string', 'null'], format: date-time }
+            checkedOutAt: { type: ['string', 'null'], format: date-time }
+            cancelledAt: { type: ['string', 'null'], format: date-time }
+            noShowAt: { type: ['string', 'null'], format: date-time }
+            updatedAt: { $ref: '#/components/schemas/Timestamp' }
+            version: { type: integer, description: "Backend extra; optimistic concurrency token for PATCH" }
+            affectedRooms:
+              type: array
+              description: Backend extra; present on command responses
+              items: { type: object, properties: { roomId: { $ref: '#/components/schemas/UUID' }, roomNumber: { type: string }, change: { type: string } } }
+    CreateStaffReservationRequest:
+      type: object
+      required: [source, arrival, departure, adults, primaryGuest, roomLines]
+      additionalProperties: false
+      properties:
+        source: { type: string, enum: [walk_in, phone, corporate, other, direct_web] }
+        arrival: { $ref: '#/components/schemas/BusinessDate' }
+        departure: { $ref: '#/components/schemas/BusinessDate' }
+        adults: { type: integer, minimum: 1, maximum: 40 }
+        children: { type: integer, minimum: 0, maximum: 40 }
+        primaryGuest:
+          type: object
+          additionalProperties: false
+          description: Either guestId, or firstName and lastName (email optional)
+          properties: { guestId: { $ref: '#/components/schemas/UUID' }, firstName: { type: string }, lastName: { type: string }, email: { type: string, format: email }, phone: { type: string } }
+        additionalGuestIds: { type: array, items: { $ref: '#/components/schemas/UUID' }, description: "Backend extra" }
+        roomLines:
+          type: array
+          minItems: 1
+          maxItems: 10
+          items:
+            type: object
+            required: [roomTypeId, quantity]
+            additionalProperties: false
+            properties: { roomTypeId: { $ref: '#/components/schemas/UUID' }, roomId: { $ref: '#/components/schemas/UUID' }, quantity: { type: integer, minimum: 1, maximum: 10 }, ratePlanId: { $ref: '#/components/schemas/UUID' } }
+        discountMinor: { type: integer, minimum: 1, description: "Fixed discount (requires discounts.apply)" }
+        discountPercent: { type: number, exclusiveMinimum: 0, maximum: 100, description: "Backend extra" }
+        discountReason: { type: string, description: "Backend extra" }
+        specialRequests: { type: string, maxLength: 2000 }
+    ReservationUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        arrival: { $ref: '#/components/schemas/BusinessDate' }
+        departure: { $ref: '#/components/schemas/BusinessDate' }
+        specialRequests: { type: string, maxLength: 2000 }
+        reprice: { type: boolean }
+        reason: { type: string, maxLength: 500 }
+        primaryGuestId: { $ref: '#/components/schemas/UUID' }
+        version: { type: integer, description: "409 VERSION_CONFLICT when stale" }
+    ReasonRequest:
+      type: object
+      required: [reason]
+      additionalProperties: false
+      properties: { reason: { type: string, minLength: 1, maxLength: 500 } }
+    CheckInRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        roomId: { $ref: '#/components/schemas/UUID' }
+        reason: { type: string, maxLength: 500 }
+        allowUnreadyRoom: { type: boolean, description: "Backend extra" }
+    TransferRequest:
+      type: object
+      required: [toRoomId, reason]
+      additionalProperties: false
+      properties:
+        fromRoomId: { $ref: '#/components/schemas/UUID' }
+        lineId: { $ref: '#/components/schemas/UUID', description: "Backend extra alternative to fromRoomId" }
+        toRoomId: { $ref: '#/components/schemas/UUID' }
+        effectiveDate: { $ref: '#/components/schemas/BusinessDate' }
+        reprice: { type: boolean }
+        reason: { type: string, minLength: 1, maxLength: 500 }
+
+    # Guests
+    GuestSummary:
+      type: object
+      required: [guestId, propertyId, firstName, lastName, email, stayCount, createdAt]
+      properties:
+        guestId: { $ref: '#/components/schemas/UUID' }
+        propertyId: { type: ['string', 'null'], format: uuid }
+        firstName: { type: string }
+        lastName: { type: string }
+        email: { type: ['string', 'null'] }
+        phone: { type: ['string', 'null'] }
+        preferences: { type: ['string', 'null'] }
+        stayCount: { type: integer, description: "Confirmed, in-house, or completed stays at this property" }
+        createdAt: { $ref: '#/components/schemas/Timestamp' }
+        nationality: { type: ['string', 'null'], description: "Backend extra" }
+        documentNumber: { type: ['string', 'null'], description: "Backend extra" }
+        notes: { type: string, description: "Backend extra" }
+        updatedAt: { $ref: '#/components/schemas/Timestamp' }
+    GuestSummaryList:
+      type: object
+      required: [items, nextCursor]
+      properties: { items: { type: array, items: { $ref: '#/components/schemas/GuestSummary' } }, nextCursor: { $ref: '#/components/schemas/NextCursor' } }
+    GuestDetail:
+      allOf:
+        - $ref: '#/components/schemas/GuestSummary'
+        - type: object
+          properties: { reservations: { type: array, items: { $ref: '#/components/schemas/ReservationSummary' } } }
+    GuestInput:
+      type: object
+      required: [firstName, lastName, email]
+      additionalProperties: false
+      properties:
+        firstName: { type: string, maxLength: 100 }
+        lastName: { type: string, maxLength: 100 }
+        email: { type: string, format: email }
+        phone: { type: string }
+        preferences: { type: string, maxLength: 500 }
+        nationality: { type: string, pattern: '^[A-Z]{2}$' }
+        documentNumber: { type: string }
+        notes: { type: string }
+    GuestUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        firstName: { type: string }
+        lastName: { type: string }
+        email: { type: string, format: email }
+        phone: { type: string }
+        preferences: { type: string, description: "Empty string clears" }
+        nationality: { type: string }
+        documentNumber: { type: string }
+        notes: { type: string }
+
+    # Billing
+    FolioEntryKind: { type: string, enum: [room_charge, room_discount, room_credit, fee, tax, service_charge] }
+    FolioEntry:
+      type: object
+      required: [entryId, folioId, kind, description, businessDate, amount, createdAt]
+      properties:
+        entryId: { $ref: '#/components/schemas/UUID' }
+        folioId: { $ref: '#/components/schemas/UUID' }
+        kind: { $ref: '#/components/schemas/FolioEntryKind' }
+        description: { type: string }
+        businessDate: { $ref: '#/components/schemas/BusinessDate' }
+        amount: { $ref: '#/components/schemas/Money', description: "Negative for credits and discounts" }
+        createdAt: { $ref: '#/components/schemas/Timestamp' }
+    PaymentRecord:
+      type: object
+      required: [paymentId, folioId, amount, refundedTotal, method, status, createdAt]
+      properties:
+        paymentId: { $ref: '#/components/schemas/UUID' }
+        folioId: { $ref: '#/components/schemas/UUID' }
+        amount: { $ref: '#/components/schemas/Money' }
+        refundedTotal: { $ref: '#/components/schemas/Money' }
+        method: { type: string, enum: [cash, card_terminal, bank_transfer, simulated_online] }
+        status: { type: string, enum: [pending, captured, failed, refunded, partially_refunded] }
+        providerOperationId: { type: ['string', 'null'] }
+        receiptId: { type: ['string', 'null'], format: uuid }
+        createdAt: { $ref: '#/components/schemas/Timestamp' }
+    RefundRecord:
+      type: object
+      required: [refundId, paymentId, amount, reason, status, createdAt]
+      properties:
+        refundId: { $ref: '#/components/schemas/UUID' }
+        paymentId: { $ref: '#/components/schemas/UUID' }
+        amount: { $ref: '#/components/schemas/Money' }
+        reason: { type: string }
+        status: { type: string, enum: [pending, succeeded, failed] }
+        receiptId: { type: ['string', 'null'], format: uuid, description: "Backend extra" }
+        createdAt: { $ref: '#/components/schemas/Timestamp' }
+    InvoiceSummary:
+      type: object
+      required: [invoiceId, invoiceNumber, folioId, issuedAt, businessDate, total, taxTotal, status]
+      properties:
+        invoiceId: { $ref: '#/components/schemas/UUID' }
+        invoiceNumber: { type: string, example: INV-000001 }
+        folioId: { $ref: '#/components/schemas/UUID' }
+        issuedAt: { $ref: '#/components/schemas/Timestamp' }
+        businessDate: { $ref: '#/components/schemas/BusinessDate' }
+        total: { $ref: '#/components/schemas/Money' }
+        taxTotal: { $ref: '#/components/schemas/Money' }
+        status: { type: string, enum: [issued] }
+    InvoiceDetail:
+      allOf:
+        - $ref: '#/components/schemas/InvoiceSummary'
+        - type: object
+          required: [propertyName, guestName, lines]
+          properties:
+            propertyName: { type: string }
+            guestName: { type: string }
+            guestEmail: { type: ['string', 'null'] }
+            bookingReference: { type: ['string', 'null'] }
+            lines:
+              type: array
+              items:
+                type: object
+                required: [lineId, description, businessDate, quantity, unitAmount, lineTotal]
+                properties:
+                  lineId: { $ref: '#/components/schemas/UUID' }
+                  description: { type: string }
+                  businessDate: { $ref: '#/components/schemas/BusinessDate' }
+                  quantity: { type: integer }
+                  unitAmount: { $ref: '#/components/schemas/Money' }
+                  lineTotal: { $ref: '#/components/schemas/Money' }
+            footerText: { type: ['string', 'null'] }
+            paid: { $ref: '#/components/schemas/Money', description: "Backend extra" }
+            balanceDue: { $ref: '#/components/schemas/Money', description: "Backend extra" }
+    ReceiptDetail:
+      type: object
+      required: [receiptId, receiptNumber, paymentId, folioId, propertyName, guestName, amount, method, issuedAt]
+      properties:
+        receiptId: { $ref: '#/components/schemas/UUID' }
+        receiptNumber: { type: string, example: RCT-000001 }
+        paymentId: { $ref: '#/components/schemas/UUID', description: "For refund receipts, the refunded payment" }
+        folioId: { $ref: '#/components/schemas/UUID' }
+        propertyName: { type: string }
+        guestName: { type: string }
+        bookingReference: { type: ['string', 'null'] }
+        amount: { $ref: '#/components/schemas/Money' }
+        method: { type: string }
+        kind: { type: string, enum: [payment, refund], description: "Backend extra" }
+        issuedAt: { $ref: '#/components/schemas/Timestamp' }
+    FolioSummary:
+      type: object
+      required: [folioId, propertyId, guestName, status, chargesTotal, paymentsTotal, refundsTotal, balanceDue, updatedAt]
+      properties:
+        folioId: { $ref: '#/components/schemas/UUID' }
+        propertyId: { $ref: '#/components/schemas/UUID' }
+        reservationId: { type: ['string', 'null'], format: uuid }
+        bookingReference: { type: ['string', 'null'] }
+        guestName: { type: string }
+        status: { type: string, enum: [open, settled, closed] }
+        chargesTotal: { $ref: '#/components/schemas/Money', description: "Charges net of credits" }
+        paymentsTotal: { $ref: '#/components/schemas/Money' }
+        refundsTotal: { $ref: '#/components/schemas/Money' }
+        balanceDue: { $ref: '#/components/schemas/Money' }
+        updatedAt: { $ref: '#/components/schemas/Timestamp' }
+    FolioSummaryList:
+      type: object
+      required: [items, nextCursor]
+      properties: { items: { type: array, items: { $ref: '#/components/schemas/FolioSummary' } }, nextCursor: { $ref: '#/components/schemas/NextCursor' } }
+    FolioDetail:
+      allOf:
+        - $ref: '#/components/schemas/FolioSummary'
+        - type: object
+          required: [entries, payments, refunds, invoices]
+          properties:
+            entries: { type: array, items: { $ref: '#/components/schemas/FolioEntry' } }
+            payments: { type: array, items: { $ref: '#/components/schemas/PaymentRecord' } }
+            refunds: { type: array, items: { $ref: '#/components/schemas/RefundRecord' } }
+            invoices: { type: array, items: { $ref: '#/components/schemas/InvoiceSummary' } }
+    PostFolioChargeRequest:
+      type: object
+      required: [kind, description, businessDate, amountMinor, currency]
+      additionalProperties: false
+      properties:
+        kind: { $ref: '#/components/schemas/FolioEntryKind' }
+        description: { type: string, maxLength: 300 }
+        businessDate: { $ref: '#/components/schemas/BusinessDate' }
+        amountMinor: { type: integer, minimum: 1, maximum: 9007199254740991 }
+        currency: { type: string }
+        appliesToEntryId: { $ref: '#/components/schemas/UUID', description: "Backend extra; credit target" }
+    RecordPaymentRequest:
+      type: object
+      required: [amountMinor, currency, method]
+      additionalProperties: false
+      properties:
+        amountMinor: { type: integer, minimum: 1, maximum: 9007199254740991 }
+        currency: { type: string }
+        method: { type: string, enum: [cash, card_terminal, bank_transfer, simulated_online] }
+        simulatorToken: { type: string, enum: [sim_approve, sim_decline, sim_async_approve, sim_async_decline, sim_timeout] }
+        note: { type: string, maxLength: 500 }
+    RecordRefundRequest:
+      type: object
+      required: [amountMinor, currency, reason]
+      additionalProperties: false
+      properties:
+        amountMinor: { type: integer, minimum: 1, maximum: 9007199254740991 }
+        currency: { type: string }
+        reason: { type: string, minLength: 1, maxLength: 500 }
+
+    # Materials
+    MaterialItem:
+      type: object
+      required: [materialId, sku, name, categoryName, baseUnit, reorderThreshold, active]
+      properties:
+        materialId: { $ref: '#/components/schemas/UUID' }
+        propertyId: { $ref: '#/components/schemas/UUID' }
+        sku: { type: string }
+        name: { type: string }
+        categoryName: { type: string }
+        baseUnit: { type: string }
+        decimalPlaces: { type: integer, description: "Backend extra" }
+        reorderThreshold: { $ref: '#/components/schemas/Decimal' }
+        supplierId: { type: ['string', 'null'], format: uuid }
+        supplierName: { type: ['string', 'null'] }
+        active: { type: boolean }
+    MaterialInput:
+      type: object
+      required: [sku, name, baseUnit]
+      additionalProperties: false
+      properties:
+        sku: { type: string, maxLength: 32 }
+        name: { type: string, maxLength: 120 }
+        categoryName: { type: string, maxLength: 80 }
+        baseUnit: { type: string, maxLength: 60 }
+        reorderThreshold: { $ref: '#/components/schemas/Decimal' }
+        supplierId: { $ref: '#/components/schemas/UUID' }
+        decimalPlaces: { type: integer, minimum: 0, maximum: 6, description: "Backend extra (default 0)" }
+    MaterialUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        name: { type: string }
+        categoryName: { type: string }
+        reorderThreshold: { $ref: '#/components/schemas/Decimal' }
+        supplierId: { $ref: '#/components/schemas/UUID' }
+        active: { type: boolean }
+    Supplier:
+      type: object
+      required: [supplierId, name]
+      properties:
+        supplierId: { $ref: '#/components/schemas/UUID' }
+        name: { type: string }
+        contactEmail: { type: ['string', 'null'] }
+        contactPhone: { type: ['string', 'null'] }
+        leadTimeDays: { type: ['integer', 'null'] }
+    SupplierInput:
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name: { type: string, maxLength: 120 }
+        contactEmail: { type: string, format: email }
+        contactPhone: { type: string }
+        leadTimeDays: { type: integer, minimum: 0, maximum: 365 }
+    CodeNameInput:
+      type: object
+      required: [name, code]
+      additionalProperties: false
+      properties: { name: { type: string, maxLength: 80 }, code: { type: string, maxLength: 16 } }
+    StorageLocation:
+      type: object
+      required: [locationId, propertyId, name, code]
+      properties: { locationId: { $ref: '#/components/schemas/UUID' }, propertyId: { $ref: '#/components/schemas/UUID' }, name: { type: string }, code: { type: string } }
+    Department:
+      type: object
+      required: [departmentId, propertyId, name, code]
+      properties: { departmentId: { $ref: '#/components/schemas/UUID' }, propertyId: { $ref: '#/components/schemas/UUID' }, name: { type: string }, code: { type: string } }
+    StockBalance:
+      type: object
+      required: [balanceId, propertyId, materialId, materialName, sku, baseUnit, locationId, locationName, quantity, reorderThreshold, isLowStock, updatedAt]
+      properties:
+        balanceId: { $ref: '#/components/schemas/UUID' }
+        propertyId: { $ref: '#/components/schemas/UUID' }
+        materialId: { $ref: '#/components/schemas/UUID' }
+        materialName: { type: string }
+        sku: { type: string }
+        baseUnit: { type: string }
+        locationId: { $ref: '#/components/schemas/UUID' }
+        locationName: { type: string }
+        lotCode: { type: ['string', 'null'] }
+        expiresOn: { type: ['string', 'null'], format: date }
+        quantity: { $ref: '#/components/schemas/Decimal' }
+        reorderThreshold: { $ref: '#/components/schemas/Decimal' }
+        isLowStock: { type: boolean }
+        updatedAt: { $ref: '#/components/schemas/Timestamp' }
+    StockMovementType: { type: string, enum: [receipt, consumption, transfer, adjustment, waste], description: "waste is a backend extra" }
+    StockMovement:
+      type: object
+      required: [movementId, propertyId, movementType, materialId, materialName, baseUnit, quantityDelta, occurredAt]
+      properties:
+        movementId: { $ref: '#/components/schemas/UUID' }
+        movementGroupId: { $ref: '#/components/schemas/UUID', description: "Backend extra" }
+        propertyId: { $ref: '#/components/schemas/UUID' }
+        movementType: { $ref: '#/components/schemas/StockMovementType' }
+        materialId: { $ref: '#/components/schemas/UUID' }
+        materialName: { type: string }
+        baseUnit: { type: string }
+        quantityDelta: { type: number, description: "Negative for outflows, positive for inflows, moved quantity for transfers" }
+        fromLocationId: { type: ['string', 'null'], format: uuid }
+        fromLocationName: { type: ['string', 'null'] }
+        toLocationId: { type: ['string', 'null'], format: uuid }
+        toLocationName: { type: ['string', 'null'] }
+        departmentId: { type: ['string', 'null'], format: uuid }
+        departmentName: { type: ['string', 'null'] }
+        roomId: { type: ['string', 'null'], format: uuid }
+        roomNumber: { type: ['string', 'null'] }
+        lotCode: { type: ['string', 'null'] }
+        reason: { type: ['string', 'null'] }
+        actorEmail: { type: ['string', 'null'] }
+        businessDate: { $ref: '#/components/schemas/BusinessDate', description: "Backend extra" }
+        occurredAt: { $ref: '#/components/schemas/Timestamp' }
+    CreateStockMovementRequest:
+      type: object
+      required: [movementType, materialId, quantity]
+      additionalProperties: false
+      properties:
+        movementType: { $ref: '#/components/schemas/StockMovementType' }
+        materialId: { $ref: '#/components/schemas/UUID' }
+        quantity: { type: number, description: "Positive; signed for adjustment; exact decimal within the material's scale" }
+        fromLocationId: { $ref: '#/components/schemas/UUID' }
+        toLocationId: { $ref: '#/components/schemas/UUID' }
+        departmentId: { $ref: '#/components/schemas/UUID' }
+        roomId: { $ref: '#/components/schemas/UUID' }
+        supplierId: { $ref: '#/components/schemas/UUID', description: "Backend extra" }
+        lotCode: { type: string, maxLength: 60 }
+        expiresOn: { $ref: '#/components/schemas/BusinessDate' }
+        unitCostMinor: { type: integer, minimum: 0, description: "Backend extra" }
+        reason: { type: string, maxLength: 500 }
+    CreateStockMovementResponse:
+      type: object
+      required: [movementIds, updatedBalances]
+      properties:
+        movementIds: { type: array, items: { $ref: '#/components/schemas/UUID' } }
+        updatedBalances: { type: array, items: { $ref: '#/components/schemas/StockBalance' } }
+    LowStockAlert:
+      type: object
+      required: [alertId, propertyId, materialId, materialName, sku, baseUnit, currentQuantity, reorderThreshold, triggeredAt]
+      properties:
+        alertId: { $ref: '#/components/schemas/UUID' }
+        propertyId: { $ref: '#/components/schemas/UUID' }
+        materialId: { $ref: '#/components/schemas/UUID' }
+        materialName: { type: string }
+        sku: { type: string }
+        baseUnit: { type: string }
+        currentQuantity: { $ref: '#/components/schemas/Decimal' }
+        reorderThreshold: { $ref: '#/components/schemas/Decimal' }
+        locationName: { type: ['string', 'null'] }
+        triggeredAt: { $ref: '#/components/schemas/Timestamp' }
+
+    # Reports
+    ReportMetrics:
+      type: object
+      required: [occupiedRoomNights, sellableRoomNights, outOfServiceRoomNights, occupancyRate, lodgingRevenue, feesTotal, taxTotal, paymentsCollected, cashRefunds, adr, revpar]
+      properties:
+        occupiedRoomNights: { type: integer, description: "Nights with stay activity (in-house or completed allocations); confirmed reservations not yet checked in are excluded" }
+        sellableRoomNights: { type: integer }
+        outOfServiceRoomNights: { type: integer }
+        occupancyRate: { type: ['number', 'null'], description: "Null when sellableRoomNights is 0" }
+        lodgingRevenue: { $ref: '#/components/schemas/NullableMoney' }
+        feesTotal: { $ref: '#/components/schemas/NullableMoney' }
+        taxTotal: { $ref: '#/components/schemas/NullableMoney' }
+        paymentsCollected: { $ref: '#/components/schemas/NullableMoney' }
+        cashRefunds: { $ref: '#/components/schemas/NullableMoney' }
+        adr: { $ref: '#/components/schemas/NullableMoney' }
+        revpar: { $ref: '#/components/schemas/NullableMoney' }
+    PropertyReportResponse:
+      type: object
+      required: [propertyId, currency, timeZone, from, to, granularity, totals, periods]
+      properties:
+        propertyId: { $ref: '#/components/schemas/UUID' }
+        propertyName: { type: string }
+        currency: { type: string }
+        timeZone: { type: string }
+        from: { $ref: '#/components/schemas/BusinessDate' }
+        to: { $ref: '#/components/schemas/BusinessDate' }
+        granularity: { type: string, enum: [daily, weekly, monthly] }
+        totals: { $ref: '#/components/schemas/ReportMetrics' }
+        periods:
+          type: array
+          items:
+            allOf:
+              - type: object
+                required: [periodStart, periodEnd]
+                properties: { periodStart: { $ref: '#/components/schemas/BusinessDate' }, periodEnd: { $ref: '#/components/schemas/BusinessDate', description: "Inclusive" } }
+              - $ref: '#/components/schemas/ReportMetrics'
+        notes: { type: array, items: { type: string } }
+    OperationsReport:
+      type: object
+      properties:
+        businessDate: { $ref: '#/components/schemas/BusinessDate' }
+        arrivals: { type: integer }
+        departures: { type: integer }
+        inHouse: { type: integer }
+        availableRooms: { type: integer }
+        outOfServiceRooms: { type: integer }
+        roomsCleaning: { type: integer }
+        pendingHolds: { type: integer }
+        lowStockMaterials: { type: integer }

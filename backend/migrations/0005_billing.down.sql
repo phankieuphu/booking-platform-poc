@@ -1,0 +1,10 @@
+DROP FUNCTION IF EXISTS app_resolve_payment_operation(uuid);
+DROP TABLE IF EXISTS simulator_operations;
+DROP TABLE IF EXISTS idempotency_records;
+DROP TABLE IF EXISTS receipts;
+DROP TABLE IF EXISTS invoice_lines;
+DROP TABLE IF EXISTS invoices;
+DROP TABLE IF EXISTS document_sequences;
+DROP TABLE IF EXISTS folio_entries;
+DROP TABLE IF EXISTS payment_operations;
+DROP TABLE IF EXISTS folios;
