@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useMemo, useRef, useState } from "react";
-import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   CheckCircle2,
@@ -22,6 +22,7 @@ import {
   todayBusinessDate,
 } from "@/lib/format";
 import { createIdempotencyKey } from "@/lib/utils";
+import { storeLookupPrefill } from "@/lib/lookup-prefill";
 import type {
   CreateHoldResponse,
   CreatePublicBookingResponse,
@@ -92,12 +93,18 @@ export function CustomerBookingExperience({
     "simulated_card" | "pay_at_property"
   >("simulated_card");
   const [simulatorToken, setSimulatorToken] = useState<
-    "sim_approve" | "sim_async_approve" | "sim_decline"
+    "sim_approve" | "sim_async_approve" | "sim_async_decline" | "sim_decline"
   >("sim_approve");
 
   const [pendingNote, setPendingNote] = useState<string | null>(null);
+  // Once the API commits the reservation the booking reference is kept, whatever happens to the
+  // payment afterwards. The payment outcome is tracked separately because the two lifecycles differ.
   const [confirmation, setConfirmation] =
     useState<CreatePublicBookingResponse | null>(null);
+  const [paymentOutcome, setPaymentOutcome] = useState<PaymentOutcome>({
+    kind: "none",
+  });
+  const router = useRouter();
 
   const checkoutIdempotencyKeyRef = useRef<string>(createIdempotencyKey("chk"));
 
@@ -173,16 +180,7 @@ export function CustomerBookingExperience({
         checkoutIdempotencyKeyRef.current,
       );
 
-      if (res.status === 202 && res.data.statusUrl) {
-        setPendingNote(
-          "Payment accepted asynchronously — waiting for confirmation…",
-        );
-        const op = await pollAsyncOperation(res.data.statusUrl);
-        if (op.status === "failed") {
-          throw new Error(op.error?.detail ?? "Payment could not be completed.");
-        }
-      }
-      return res.data;
+      return { status: res.status, data: res.data, guestEmail: email.trim() };
     },
     onSettled: () => {
       setPendingNote(null);
@@ -196,11 +194,58 @@ export function CustomerBookingExperience({
         checkoutIdempotencyKeyRef.current = createIdempotencyKey("chk");
       }
     },
-    onSuccess: (confirmed) => {
-      setConfirmation(confirmed);
+    onSuccess: ({ status, data, guestEmail }) => {
+      // The reservation is committed and the hold consumed: show the reference immediately.
+      setConfirmation(data);
       setActiveHold(null);
+      setPaymentOutcome(initialPaymentOutcome(data));
+      if (status === 202 && data.statusUrl) {
+        void followAsyncPayment(data, data.statusUrl, guestEmail);
+      }
     },
   });
+
+  // Polls an asynchronous payment, then refreshes the reservation's payment state from the API.
+  const followAsyncPayment = async (
+    booking: CreatePublicBookingResponse,
+    statusUrl: string,
+    guestEmail: string,
+  ) => {
+    try {
+      const op = await pollAsyncOperation(statusUrl);
+      if (op.status === "succeeded") {
+        setPaymentOutcome({ kind: "succeeded" });
+      } else if (op.status === "failed") {
+        setPaymentOutcome({
+          kind: "failed",
+          detail: op.error?.detail ?? "The payment was declined.",
+        });
+      } else {
+        setPaymentOutcome({ kind: "pending" });
+        return;
+      }
+    } catch {
+      setPaymentOutcome({ kind: "pending" });
+      return;
+    }
+    try {
+      const fresh = await api.lookupPublicReservation({
+        bookingReference: booking.bookingReference,
+        email: guestEmail,
+      });
+      setConfirmation((cur) =>
+        cur && cur.bookingReference === booking.bookingReference
+          ? {
+              ...cur,
+              paymentState: fresh.paymentState,
+              reservationState: fresh.reservationState,
+            }
+          : cur,
+      );
+    } catch {
+      // Keep the outcome from the payment operation; lookup is only a refresh.
+    }
+  };
 
   const handleHoldExpired = useCallback(() => {
     setHoldExpired(true);
@@ -256,6 +301,8 @@ export function CustomerBookingExperience({
             </div>
           </div>
 
+          <PaymentOutcomeNotice outcome={paymentOutcome} />
+
           <dl className="grid gap-3 rounded-lg border border-border bg-secondary/30 p-4 text-sm sm:grid-cols-2">
             <div>
               <dt className="text-xs text-muted-foreground">Stay Dates</dt>
@@ -279,23 +326,37 @@ export function CustomerBookingExperience({
             <div>
               <dt className="text-xs text-muted-foreground">Payment State</dt>
               <dd className="mt-1">
-                <StatusBadge status={confirmation.paymentState} />
+                <StatusBadge
+                  status={
+                    paymentOutcome.kind === "processing"
+                      ? "pending"
+                      : paymentOutcome.kind === "failed"
+                        ? "failed"
+                        : confirmation.paymentState
+                  }
+                />
               </dd>
             </div>
           </dl>
 
           <div className="flex flex-wrap gap-3">
-            <Button asChild>
-              <Link
-                href={`/lookup?ref=${encodeURIComponent(confirmation.bookingReference)}&email=${encodeURIComponent(email)}`}
-              >
-                Open Reservation Lookup
-              </Link>
+            <Button
+              onClick={() => {
+                // Hand the reference and email to the lookup page without putting them in the URL.
+                storeLookupPrefill({
+                  bookingReference: confirmation.bookingReference,
+                  email: email.trim(),
+                });
+                router.push("/lookup");
+              }}
+            >
+              Open Reservation Lookup
             </Button>
             <Button
               variant="outline"
               onClick={() => {
                 setConfirmation(null);
+                setPaymentOutcome({ kind: "none" });
                 setSelection({});
                 availabilityQuery.refetch();
               }}
@@ -589,6 +650,7 @@ export function CustomerBookingExperience({
                                 e.target.value as
                                   | "sim_approve"
                                   | "sim_async_approve"
+                                  | "sim_async_decline"
                                   | "sim_decline",
                               )
                             }
@@ -598,6 +660,9 @@ export function CustomerBookingExperience({
                             </option>
                             <option value="sim_async_approve">
                               sim_async_approve — Async 202 settlement
+                            </option>
+                            <option value="sim_async_decline">
+                              sim_async_decline — Async 202, then declined
                             </option>
                             <option value="sim_decline">
                               sim_decline — Test payment failure
@@ -909,6 +974,56 @@ export function CustomerBookingExperience({
           ) : null}
         </div>
       )}
+    </div>
+  );
+}
+
+type PaymentOutcome =
+  | { kind: "none" }
+  | { kind: "processing" }
+  | { kind: "succeeded" }
+  | { kind: "pending" }
+  | { kind: "failed"; detail: string };
+
+function initialPaymentOutcome(b: CreatePublicBookingResponse): PaymentOutcome {
+  if (b.paymentState === "failed") {
+    return {
+      kind: "failed",
+      detail: b.paymentFailureCode
+        ? `The payment was declined (${b.paymentFailureCode}).`
+        : "The payment was declined.",
+    };
+  }
+  if (b.statusUrl && b.paymentState === "pending") return { kind: "processing" };
+  if (b.operationId) return { kind: "succeeded" };
+  return { kind: "none" };
+}
+
+function PaymentOutcomeNotice({ outcome }: { outcome: PaymentOutcome }) {
+  if (outcome.kind === "none") return null;
+  const styles: Record<Exclude<PaymentOutcome["kind"], "none">, string> = {
+    processing: "border-sky-200 bg-sky-50 text-sky-900",
+    succeeded: "border-emerald-200 bg-emerald-50 text-emerald-900",
+    pending: "border-amber-200 bg-amber-50 text-amber-900",
+    failed: "border-red-200 bg-red-50 text-red-900",
+  };
+  const text =
+    outcome.kind === "processing"
+      ? "Payment is being processed…"
+      : outcome.kind === "succeeded"
+        ? "Payment received."
+        : outcome.kind === "pending"
+          ? "Payment is still processing. Your reservation is confirmed; check its payment state later with Reservation Lookup."
+          : `Payment not completed. ${outcome.detail} Your reservation is still confirmed and its balance remains outstanding; contact the hotel to arrange payment.`;
+  return (
+    <div
+      role={outcome.kind === "failed" ? "alert" : "status"}
+      aria-live="polite"
+      data-testid="payment-outcome"
+      data-outcome={outcome.kind}
+      className={`rounded-lg border p-3 text-sm ${styles[outcome.kind]}`}
+    >
+      {text}
     </div>
   );
 }

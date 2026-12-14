@@ -34,6 +34,7 @@ const (
 	TokenDecline      = "sim_decline"       // declined with card_declined
 	TokenAsyncApprove = "sim_async_approve" // provider reports processing first; completes on a later call
 	TokenTimeout      = "sim_timeout"       // first call fails transiently (timeout); a retry succeeds
+	TokenAsyncDecline = "sim_async_decline" // provider reports processing first; a later call declines
 )
 
 // ErrProviderPending means the provider accepted the operation but has no final result yet.
@@ -45,7 +46,7 @@ type Simulator struct{ DB *db.DB }
 
 // ValidToken reports whether a simulator token is recognised.
 func ValidToken(t string) bool {
-	return t == TokenApprove || t == TokenDecline || t == TokenAsyncApprove || t == TokenTimeout
+	return t == TokenApprove || t == TokenDecline || t == TokenAsyncApprove || t == TokenTimeout || t == TokenAsyncDecline
 }
 
 func (s *Simulator) call(ctx context.Context, operationID, kind string, amount int64, currency, token string) (ProviderResult, error) {
@@ -58,7 +59,7 @@ func (s *Simulator) call(ctx context.Context, operationID, kind string, amount i
 			initial = "declined"
 		case TokenTimeout:
 			initial = "error"
-		case TokenAsyncApprove:
+		case TokenAsyncApprove, TokenAsyncDecline:
 			initial = "processing"
 		}
 		return tx.QueryRow(ctx, `
@@ -66,7 +67,10 @@ func (s *Simulator) call(ctx context.Context, operationID, kind string, amount i
 			VALUES ($1, $2, $3, $4, $5, $6, $7)
 			ON CONFLICT (provider_operation_id) DO UPDATE SET
 			  call_count = simulator_operations.call_count + 1,
-			  status = CASE WHEN simulator_operations.status IN ('error', 'processing') THEN 'succeeded' ELSE simulator_operations.status END,
+			  status = CASE
+			    WHEN simulator_operations.status = 'processing' AND simulator_operations.token = 'sim_async_decline' THEN 'declined'
+			    WHEN simulator_operations.status IN ('error', 'processing') THEN 'succeeded'
+			    ELSE simulator_operations.status END,
 			  updated_at = now()
 			RETURNING status, provider_reference, call_count`,
 			operationID, kind, amount, currency, token, initial, "sim_"+strings.ReplaceAll(ids.New().String(), "-", "")[:20]).

@@ -1,11 +1,11 @@
 "use client";
 
-import React, { Suspense, useState } from "react";
+import React, { Suspense, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
 import { useMutation } from "@tanstack/react-query";
 import { Search } from "lucide-react";
 import { api } from "@/lib/api/client";
+import { takeLookupPrefill } from "@/lib/lookup-prefill";
 import { isApiError } from "@/lib/api/problem";
 import { formatBusinessDate, formatMoney } from "@/lib/format";
 import { FormField } from "@/components/shared/form-field";
@@ -16,11 +16,11 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 
 function ReservationLookupContent() {
-  const searchParams = useSearchParams();
-  const [bookingReference, setBookingReference] = useState(
-    searchParams.get("ref") ?? "",
-  );
-  const [email, setEmail] = useState(searchParams.get("email") ?? "");
+  // The reference and email are handed over in sessionStorage, never in the URL, so they stay out
+  // of browser history, referrers, and URL-based telemetry.
+  const [bookingReference, setBookingReference] = useState("");
+  const [email, setEmail] = useState("");
+  const prefillRead = useRef(false);
 
   const lookupMutation = useMutation({
     mutationFn: () =>
@@ -29,6 +29,16 @@ function ReservationLookupContent() {
         email: email.trim(),
       }),
   });
+
+  useEffect(() => {
+    if (prefillRead.current) return;
+    prefillRead.current = true;
+    const prefill = takeLookupPrefill();
+    if (prefill) {
+      setBookingReference(prefill.bookingReference);
+      setEmail(prefill.email);
+    }
+  }, []);
 
   const fieldErrors = isApiError(lookupMutation.error)
     ? lookupMutation.error.fieldErrors

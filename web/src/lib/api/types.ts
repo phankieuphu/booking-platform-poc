@@ -412,7 +412,7 @@ export interface CreatePublicBookingRequest {
   specialRequests?: string;
   payment?: {
     method: "simulated_card" | "pay_at_property";
-    simulatorToken?: "sim_approve" | "sim_decline" | "sim_async_approve" | "sim_timeout";
+    simulatorToken?: "sim_approve" | "sim_decline" | "sim_async_approve" | "sim_async_decline" | "sim_timeout";
   };
 }
 
@@ -427,6 +427,8 @@ export interface CreatePublicBookingResponse {
   propertyName: string;
   operationId?: UUID | null;
   statusUrl?: string | null;
+  paymentAmount?: Money;
+  paymentFailureCode?: string;
 }
 
 export interface ReservationLookupRequest {
@@ -774,7 +776,7 @@ export interface RecordPaymentRequest {
   amountMinor: number;
   currency: string;
   method: "cash" | "card_terminal" | "bank_transfer" | "simulated_online";
-  simulatorToken?: "sim_approve" | "sim_decline" | "sim_async_approve";
+  simulatorToken?: "sim_approve" | "sim_decline" | "sim_async_approve" | "sim_async_decline";
   note?: string;
 }
 

@@ -5,6 +5,11 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { CustomerBookingExperience } from "@/components/customer/booking-experience";
 
+const pushMock = vi.fn();
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: pushMock, replace: vi.fn(), back: vi.fn(), prefetch: vi.fn() }),
+}));
+
 function renderWithQuery(ui: React.ReactElement) {
   const client = new QueryClient({
     defaultOptions: {
@@ -181,5 +186,105 @@ describe("CustomerBookingExperience", () => {
       expect(screen.getByText("Booking Confirmed")).toBeInTheDocument();
       expect(screen.getByText("BK-7788-XYZ")).toBeInTheDocument();
     });
+  });
+
+  type BookingReply = { status: number; body: Record<string, unknown> };
+
+  // Minimal API stub for a single-room checkout that ends in the given booking/payment replies.
+  function stubCheckout(booking: BookingReply, operation?: Record<string, unknown>, lookup?: Record<string, unknown>) {
+    const json = (body: unknown, status = 200, type = "application/json") =>
+      new Response(JSON.stringify(body), { status, headers: { "content-type": type } });
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === "/api/v1/public/properties/grand-harbor") {
+        return json({ propertyId: "prop-1", slug: "grand-harbor", name: "Grand Harbor Hotel", currency: "USD", timeZone: "UTC", roomTypes: [] });
+      }
+      if (url.startsWith("/api/v1/public/properties/grand-harbor/availability")) {
+        return json({
+          slug: "grand-harbor", arrival: "2026-12-20", departure: "2026-12-22", nights: 2, adults: 2, children: 0, currency: "USD",
+          roomTypes: [{ roomTypeId: "rt-king", roomTypeName: "Deluxe King", code: "DLX-K", maxOccupancy: 2, availableCount: 1,
+            nightlyBreakdown: [], totalPerRoom: { amountMinor: 40000, currency: "USD" }, amenities: [] }],
+        });
+      }
+      if (url === "/api/v1/public/properties/grand-harbor/holds" && init?.method === "POST") {
+        return json({
+          holdToken: "hold-tok", expiresAt: new Date(Date.now() + 600_000).toISOString(), arrival: "2026-12-20", departure: "2026-12-22",
+          lines: [{ roomTypeId: "rt-king", roomTypeName: "Deluxe King", quantity: 1, nights: 2, subtotal: { amountMinor: 40000, currency: "USD" } }],
+          roomSubtotal: { amountMinor: 40000, currency: "USD" }, feesTotal: { amountMinor: 0, currency: "USD" },
+          taxTotal: { amountMinor: 0, currency: "USD" }, grandTotal: { amountMinor: 40000, currency: "USD" },
+        }, 201);
+      }
+      if (url === "/api/v1/public/properties/grand-harbor/bookings" && init?.method === "POST") {
+        return json(booking.body, booking.status);
+      }
+      if (url === "/api/v1/public/payment-operations/op-1" && operation) {
+        return json(operation);
+      }
+      if (url === "/api/v1/public/reservation-lookup" && init?.method === "POST" && lookup) {
+        return json(lookup);
+      }
+      return new Response("Not found", { status: 404 });
+    });
+  }
+
+  const committed = {
+    bookingReference: "BK-ASYNC-1", reservationId: "res-1", reservationState: "confirmed",
+    confirmedTotal: { amountMinor: 40000, currency: "USD" }, arrival: "2026-12-20", departure: "2026-12-22",
+    propertyName: "Grand Harbor Hotel", operationId: "op-1", statusUrl: "/api/v1/public/payment-operations/op-1",
+  };
+
+  async function checkout() {
+    const user = userEvent.setup();
+    renderWithQuery(<CustomerBookingExperience slug="grand-harbor" initialArrival="2026-12-20" initialDeparture="2026-12-22" />);
+    await user.selectOptions(await screen.findByLabelText("Rooms"), "1");
+    await user.click(screen.getByRole("button", { name: /Continue to Checkout/i }));
+    await screen.findByText(/Rooms held for/i);
+    await user.type(screen.getByLabelText(/First name/i), "Grace");
+    await user.type(screen.getByLabelText(/Last name/i), "Hopper");
+    await user.type(screen.getByLabelText(/Email address/i), "grace@example.com");
+    await user.click(screen.getByRole("button", { name: /Confirm Booking/i }));
+    return user;
+  }
+
+  it("shows the final paid state after an asynchronous approval", async () => {
+    stubCheckout(
+      { status: 202, body: { ...committed, paymentState: "pending" } },
+      { operationId: "op-1", statusUrl: committed.statusUrl, status: "succeeded" },
+      { bookingReference: "BK-ASYNC-1", reservationState: "confirmed", paymentState: "paid" },
+    );
+    await checkout();
+    expect(await screen.findByText("BK-ASYNC-1")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("payment-outcome")).toHaveAttribute("data-outcome", "succeeded"));
+    await waitFor(() => expect(screen.getByText(/^paid$/i)).toBeInTheDocument());
+    expect(screen.queryByText(/^pending$/i)).not.toBeInTheDocument();
+  });
+
+  it("keeps the booking reference and reports the decline after an asynchronous decline", async () => {
+    stubCheckout(
+      { status: 202, body: { ...committed, paymentState: "pending" } },
+      { operationId: "op-1", statusUrl: committed.statusUrl, status: "failed", error: { status: 402, code: "PAYMENT_DECLINED", detail: "Card declined by simulator." } },
+      { bookingReference: "BK-ASYNC-1", reservationState: "confirmed", paymentState: "unpaid" },
+    );
+    await checkout();
+    expect(await screen.findByText("BK-ASYNC-1")).toBeInTheDocument();
+    const notice = await screen.findByRole("alert");
+    expect(notice).toHaveTextContent(/Payment not completed/);
+    expect(notice).toHaveTextContent(/Card declined by simulator/);
+    expect(screen.getByText("BK-ASYNC-1")).toBeInTheDocument();
+  });
+
+  it("reports a synchronous decline instead of a plain confirmation", async () => {
+    stubCheckout({ status: 201, body: { ...committed, bookingReference: "BK-SYNC-1", statusUrl: committed.statusUrl, paymentState: "failed", paymentFailureCode: "card_declined" } });
+    await checkout();
+    expect(await screen.findByText("BK-SYNC-1")).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent(/declined \(card_declined\)/);
+  });
+
+  it("hands the lookup details over without putting them in the URL", async () => {
+    stubCheckout({ status: 201, body: { ...committed, operationId: null, statusUrl: null, paymentState: "unpaid" } });
+    const user = await checkout();
+    await screen.findByText("BK-ASYNC-1");
+    await user.click(screen.getByRole("button", { name: "Open Reservation Lookup" }));
+    expect(pushMock).toHaveBeenCalledWith("/lookup");
+    expect(JSON.parse(window.sessionStorage.getItem("hotel.lookupPrefill")!)).toEqual({ bookingReference: "BK-ASYNC-1", email: "grace@example.com" });
   });
 });

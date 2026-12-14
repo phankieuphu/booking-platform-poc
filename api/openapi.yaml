@@ -882,7 +882,7 @@ paths:
       security: []
       description: |
         Confirms the held rooms at the held price. `payment.method: simulated_card` captures through the simulated provider
-        (tokens `sim_approve`, `sim_decline`, `sim_async_approve`, `sim_timeout`; default `sim_approve`; `amount: deposit` charges 30%).
+        (tokens `sim_approve`, `sim_decline`, `sim_async_approve`, `sim_async_decline`, `sim_timeout`; default `sim_approve`; `amount: deposit` charges 30%).
         Returns 201 when payment is complete, failed, or not requested; 202 while the payment is still processing
         (`operationId` + `statusUrl` to poll `GET /api/v1/public/payment-operations/{operationId}`). Reservation and payment states
         are independent: a declined payment leaves a confirmed, unpaid reservation.
@@ -2390,7 +2390,7 @@ components:
           additionalProperties: false
           properties:
             method: { type: string, enum: [simulated_card, pay_at_property] }
-            simulatorToken: { type: string, enum: [sim_approve, sim_decline, sim_async_approve, sim_timeout] }
+            simulatorToken: { type: string, enum: [sim_approve, sim_decline, sim_async_approve, sim_async_decline, sim_timeout] }
             amount: { type: string, enum: [full, deposit], description: "Backend extra; deposit = 30%" }
     CreatePublicBookingResponse:
       type: object
@@ -2796,7 +2796,7 @@ components:
         amountMinor: { type: integer, minimum: 1, maximum: 9007199254740991 }
         currency: { type: string }
         method: { type: string, enum: [cash, card_terminal, bank_transfer, simulated_online] }
-        simulatorToken: { type: string, enum: [sim_approve, sim_decline, sim_async_approve, sim_timeout] }
+        simulatorToken: { type: string, enum: [sim_approve, sim_decline, sim_async_approve, sim_async_decline, sim_timeout] }
         note: { type: string, maxLength: 500 }
     RecordRefundRequest:
       type: object
@@ -2962,7 +2962,7 @@ components:
       type: object
       required: [occupiedRoomNights, sellableRoomNights, outOfServiceRoomNights, occupancyRate, lodgingRevenue, feesTotal, taxTotal, paymentsCollected, cashRefunds, adr, revpar]
       properties:
-        occupiedRoomNights: { type: integer }
+        occupiedRoomNights: { type: integer, description: "Nights with stay activity (in-house or completed allocations); confirmed reservations not yet checked in are excluded" }
         sellableRoomNights: { type: integer }
         outOfServiceRoomNights: { type: integer }
         occupancyRate: { type: ['number', 'null'], description: "Null when sellableRoomNights is 0" }

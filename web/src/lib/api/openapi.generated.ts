@@ -823,7 +823,7 @@ export interface paths {
         put?: never;
         /**
          * @description Confirms the held rooms at the held price. `payment.method: simulated_card` captures through the simulated provider
-         *     (tokens `sim_approve`, `sim_decline`, `sim_async_approve`, `sim_timeout`; default `sim_approve`; `amount: deposit` charges 30%).
+         *     (tokens `sim_approve`, `sim_decline`, `sim_async_approve`, `sim_async_decline`, `sim_timeout`; default `sim_approve`; `amount: deposit` charges 30%).
          *     Returns 201 when payment is complete, failed, or not requested; 202 while the payment is still processing
          *     (`operationId` + `statusUrl` to poll `GET /api/v1/public/payment-operations/{operationId}`). Reservation and payment states
          *     are independent: a declined payment leaves a confirmed, unpaid reservation.
@@ -2257,7 +2257,7 @@ export interface components {
                 /** @enum {string} */
                 method: "simulated_card" | "pay_at_property";
                 /** @enum {string} */
-                simulatorToken?: "sim_approve" | "sim_decline" | "sim_async_approve" | "sim_timeout";
+                simulatorToken?: "sim_approve" | "sim_decline" | "sim_async_approve" | "sim_async_decline" | "sim_timeout";
                 /**
                  * @description Backend extra; deposit = 30%
                  * @enum {string}
@@ -2676,7 +2676,7 @@ export interface components {
             /** @enum {string} */
             method: "cash" | "card_terminal" | "bank_transfer" | "simulated_online";
             /** @enum {string} */
-            simulatorToken?: "sim_approve" | "sim_decline" | "sim_async_approve" | "sim_timeout";
+            simulatorToken?: "sim_approve" | "sim_decline" | "sim_async_approve" | "sim_async_decline" | "sim_timeout";
             note?: string;
         };
         RecordRefundRequest: {
@@ -2832,6 +2832,7 @@ export interface components {
             triggeredAt: components["schemas"]["Timestamp"];
         };
         ReportMetrics: {
+            /** @description Nights with stay activity (in-house or completed allocations); confirmed reservations not yet checked in are excluded */
             occupiedRoomNights: number;
             sellableRoomNights: number;
             outOfServiceRoomNights: number;

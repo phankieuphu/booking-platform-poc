@@ -83,6 +83,27 @@ func TestWorkerReconcilesAsyncPaymentAndNotifiesOnce(t *testing.T) {
 	}
 }
 
+func TestWorkerSettlesAsyncDeclineWithoutLosingTheReservation(t *testing.T) {
+	e := testutil.NewEnv(t)
+	_, h := standardHotel(t, e, "wd")
+	bk := bookOnline(t, e, h, "sim_async_decline", "async-decline-1").Must(t, 202)
+	if bk.Str("paymentState") != "pending" || bk.Str("bookingReference") == "" {
+		t.Fatalf("async decline should start pending with a booking reference: %s", bk.Raw)
+	}
+	drain(t, newWorker(e, nil))
+	settled := e.Anon().Do("GET", bk.Str("statusUrl")[len("/api/v1"):], nil).Must(t, 200)
+	if settled.Str("status") != "failed" {
+		t.Fatalf("public status should be failed: %s", settled.Raw)
+	}
+	if got := e.QueryInt(`SELECT count(*) FROM folio_entries WHERE entry_type = 'payment'`); got != 0 {
+		t.Fatalf("a declined capture must not post a payment, got %d", got)
+	}
+	// The reservation stays committed and confirmed; only the payment failed.
+	if got := e.QueryInt(`SELECT count(*) FROM reservations WHERE status = 'confirmed' AND payment_status <> 'paid'`); got != 1 {
+		t.Fatalf("reservation should remain confirmed and unpaid, got %d", got)
+	}
+}
+
 type flakyProvider struct {
 	billing.Provider
 	failures int
