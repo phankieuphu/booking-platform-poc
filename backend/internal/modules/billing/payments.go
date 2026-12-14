@@ -63,7 +63,7 @@ func (p *Payments) RequestCapture(ctx context.Context, tx pgx.Tx, r CaptureReque
 		return uuid.Nil, err
 	}
 	if currency != r.Currency {
-		return uuid.Nil, httpx.Invalid(httpx.Field("amount.currency", "currency_mismatch", "must match the folio currency "+currency))
+		return uuid.Nil, httpx.Invalid(httpx.Field("currency", "currency_mismatch", "must match the folio currency "+currency))
 	}
 	id := ids.New()
 	provider, status := "manual", "succeeded"
@@ -122,7 +122,7 @@ func (p *Payments) RequestRefund(ctx context.Context, tx pgx.Tx, r RefundRequest
 		return uuid.Nil, httpx.Conflict(httpx.CodeInvalidTransition, "only captured payments can be refunded")
 	}
 	if currency != r.Currency {
-		return uuid.Nil, httpx.Invalid(httpx.Field("amount.currency", "currency_mismatch", "must match the payment currency "+currency))
+		return uuid.Nil, httpx.Invalid(httpx.Field("currency", "currency_mismatch", "must match the payment currency "+currency))
 	}
 	var refunded int64
 	if err := tx.QueryRow(ctx, `SELECT coalesce(sum(amount_minor), 0) FROM payment_operations
