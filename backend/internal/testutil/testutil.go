@@ -71,6 +71,11 @@ func CreateDatabase(t testing.TB) string {
 	ctx := context.Background()
 	admin, err := pgx.Connect(ctx, AdminURL())
 	if err != nil {
+		// Acceptance and CI runs set TEST_REQUIRE_DB=1 so a missing database fails instead of
+		// silently skipping database verification.
+		if os.Getenv("TEST_REQUIRE_DB") == "1" {
+			t.Fatalf("PostgreSQL required (TEST_REQUIRE_DB=1) but not available: %v", err)
+		}
 		t.Skipf("PostgreSQL not available for integration tests (%v); set TEST_DATABASE_ADMIN_URL", err)
 	}
 	defer admin.Close(ctx)
