@@ -151,8 +151,9 @@ func TestReportDashboardReconcilesWithSourceRows(t *testing.T) {
 	base := "/properties/" + f.property + "/reports/dashboard"
 
 	r := owner.Do("GET", base+"?from=2026-03-08&to=2026-03-12&granularity=daily", nil).Must(t, 200)
-	// Occupied: 03-09 (R1), 03-10 (R1, R2), 03-11 (R1) = 4. Sellable: 3 active rooms x 5 nights minus 2 blocked = 13.
-	if r.Num("totals.occupiedRoomNights") != 4 || r.Num("totals.sellableRoomNights") != 13 || r.Num("totals.outOfServiceRoomNights") != 2 {
+	// Occupied counts stay activity only: R1's completed stay on 03-09, 03-10, 03-11 = 3. R2 is confirmed but
+	// never checked in, so it is not occupied. Sellable: 3 active rooms x 5 nights minus 2 blocked = 13.
+	if r.Num("totals.occupiedRoomNights") != 3 || r.Num("totals.sellableRoomNights") != 13 || r.Num("totals.outOfServiceRoomNights") != 2 {
 		t.Fatalf("unexpected room nights: %s", r.Raw)
 	}
 	// Lodging: 30000 + 12000 + 8000 - 1000 discount - 8000 cancellation = 41000.
@@ -160,10 +161,10 @@ func TestReportDashboardReconcilesWithSourceRows(t *testing.T) {
 		money(r, "totals.paymentsCollected") != 20000 || money(r, "totals.cashRefunds") != 5000 {
 		t.Fatalf("unexpected financial totals: %s", r.Raw)
 	}
-	if money(r, "totals.adr") != 10250 || money(r, "totals.revpar") != 3154 { // 41000/4, 41000/13 = 3153.8
+	if money(r, "totals.adr") != 13667 || money(r, "totals.revpar") != 3154 { // 41000/3 = 13666.7, 41000/13 = 3153.8
 		t.Fatalf("unexpected ADR/RevPAR: %s", r.Raw)
 	}
-	if occ, _ := testutil.Get(r.Body, "totals.occupancyRate").(float64); occ != 0.3077 {
+	if occ, _ := testutil.Get(r.Body, "totals.occupancyRate").(float64); occ != 0.2308 {
 		t.Fatalf("occupancy = %v", occ)
 	}
 	if n := len(testutil.Get(r.Body, "periods").([]any)); n != 5 {
@@ -173,9 +174,9 @@ func TestReportDashboardReconcilesWithSourceRows(t *testing.T) {
 	if testutil.Get(r.Body, "periods.0.adr") != nil || money(r, "periods.0.revpar") != 0 {
 		t.Fatalf("unexpected empty-day metrics: %v", testutil.Get(r.Body, "periods.0"))
 	}
-	// 03-10: lodging 10000 + 12000, sellable 2, occupied 2.
+	// 03-10: lodging 10000 + 12000, sellable 2, occupied 1 (R1 only; R2 has not checked in).
 	if r.Str("periods.2.periodStart") != "2026-03-10" || money(r, "periods.2.lodgingRevenue") != 22000 ||
-		r.Num("periods.2.sellableRoomNights") != 2 || money(r, "periods.2.revpar") != 11000 {
+		r.Num("periods.2.sellableRoomNights") != 2 || r.Num("periods.2.occupiedRoomNights") != 1 || money(r, "periods.2.revpar") != 11000 {
 		t.Fatalf("unexpected 03-10 row: %v", testutil.Get(r.Body, "periods.2"))
 	}
 
@@ -184,7 +185,7 @@ func TestReportDashboardReconcilesWithSourceRows(t *testing.T) {
 	if w.Str("periods.0.periodEnd") != "2026-03-08" || w.Str("periods.1.periodStart") != "2026-03-09" || w.Str("periods.1.periodEnd") != "2026-03-12" {
 		t.Fatalf("unexpected weekly buckets: %s", w.Raw)
 	}
-	if w.Num("periods.1.occupiedRoomNights") != 4 || money(w, "periods.1.lodgingRevenue") != 41000 || money(w, "periods.1.adr") != 10250 {
+	if w.Num("periods.1.occupiedRoomNights") != 3 || money(w, "periods.1.lodgingRevenue") != 41000 || money(w, "periods.1.adr") != 13667 {
 		t.Fatalf("unexpected weekly totals: %v", testutil.Get(w.Body, "periods.1"))
 	}
 	m := owner.Do("GET", base+"?from=2026-02-20&to=2026-03-12&granularity=monthly", nil).Must(t, 200)
@@ -207,7 +208,7 @@ func TestReportPermissions(t *testing.T) {
 	// reports.read without reports.financial: occupancy metrics only, money fields null.
 	ops := e.Login(f.opsEmail, "correct-horse-battery")
 	r := ops.Do("GET", base, nil).Must(t, 200)
-	if r.Num("totals.occupiedRoomNights") != 4 {
+	if r.Num("totals.occupiedRoomNights") != 3 {
 		t.Fatalf("unexpected totals: %s", r.Raw)
 	}
 	for _, k := range []string{"lodgingRevenue", "feesTotal", "taxTotal", "paymentsCollected", "cashRefunds", "adr", "revpar"} {

@@ -130,7 +130,7 @@ func (m *Module) dashboard(c *gin.Context) error {
 		Totals: metrics(total, prop.Currency, financial), Periods: []PeriodRow{},
 		Notes: []string{
 			"Dates are property-local business dates; the range is inclusive of both from and to.",
-			"Occupancy counts confirmed, in-house, and completed room allocations per night; holds and released allocations are excluded.",
+			"Occupied room nights count actual stay activity: in-house and completed (checked-out or transferred-from) room allocations per night. Confirmed reservations that have not checked in, holds, no-shows, and released allocations are excluded.",
 			"Sellable room nights are active rooms minus rooms under a maintenance or out-of-service block that night.",
 			"Lodging revenue is posted room charges net of room discounts and room-charge credits, attributed to each entry's business date. Fees, taxes, payments, and refunds are reported separately by business date.",
 			"ADR = lodging revenue / occupied room nights; RevPAR = lodging revenue / sellable room nights; rounded half away from zero in minor units; null when the denominator is zero.",
@@ -167,7 +167,7 @@ func loadDays(ctx context.Context, tx pgx.Tx, propertyID uuid.UUID, from, to tim
 		  GROUP BY business_date)
 		SELECT days.d,
 		  (SELECT count(*) FROM room_allocations a WHERE a.property_id = $1
-		     AND a.status IN ('confirmed', 'in_house', 'completed') AND a.stay @> days.d),
+		     AND a.status IN ('in_house', 'completed') AND a.stay @> days.d),
 		  (SELECT count(DISTINCT b.room_id) FROM room_blocks b JOIN rooms r ON r.id = b.room_id AND r.is_active
 		     WHERE b.property_id = $1 AND b.status = 'active' AND b.during @> days.d),
 		  active.n,
