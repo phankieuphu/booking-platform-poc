@@ -314,9 +314,9 @@ func seedOperations(owner *client, propertyID string, ps propertySpec) {
 		owner.must(201, "POST", base+"/stock-movements", map[string]any{"movementType": "receipt", "materialId": str(mat, "materialId"),
 			"quantity": m.qty, "toLocationId": str(store, "locationId"), "reason": "opening stock"})
 		owner.must(201, "POST", base+"/stock-movements", map[string]any{"movementType": "transfer", "materialId": str(mat, "materialId"),
-			"quantity": m.qty / 4, "fromLocationId": str(store, "locationId"), "toLocationId": str(floor, "locationId"), "reason": "floor restock"})
+			"quantity": max(m.qty/4, 1), "fromLocationId": str(store, "locationId"), "toLocationId": str(floor, "locationId"), "reason": "floor restock"})
 		owner.must(201, "POST", base+"/stock-movements", map[string]any{"movementType": "consumption", "materialId": str(mat, "materialId"),
-			"quantity": m.qty / 10, "fromLocationId": str(floor, "locationId"), "departmentId": str(hk, "departmentId"), "roomId": last, "reason": "room turnover"})
+			"quantity": max(m.qty/10, 1), "fromLocationId": str(floor, "locationId"), "departmentId": str(hk, "departmentId"), "roomId": last, "reason": "room turnover"})
 	}
 }
 

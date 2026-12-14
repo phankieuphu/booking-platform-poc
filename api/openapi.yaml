@@ -668,7 +668,7 @@ paths:
     get:
       tags: [Properties]
       operationId: getRoomHistory
-      x-required-permission: reservations.read
+      x-required-permission: rooms.read
       summary: Operational state history, newest first (max 200; backend extra)
       responses:
         '200': { description: "History", content: { application/json: { schema: { type: object, required: [items, nextCursor], properties: { items: { type: array, items: { $ref: '#/components/schemas/RoomStateChange' } }, nextCursor: { type: ['string', 'null'] } } } } } }
