@@ -1,11 +1,10 @@
 # Local stack: PostgreSQL, Redis, migrations, repeatable seed, API, worker, and the web portals.
 # Development credentials only. Start with: docker compose up --build
-x-backend-env: &backend-env
-  DATABASE_URL: postgres://hotel_app:hotel_app@postgres:5432/hotel?sslmode=disable
-  PLATFORM_DATABASE_URL: postgres://hotel_platform:hotel_platform@postgres:5432/hotel?sslmode=disable
-  MIGRATION_DATABASE_URL: postgres://hotel_migrator:hotel_migrator@postgres:5432/hotel?sslmode=disable
-  REDIS_URL: redis://redis:6379/0
-  LOG_LEVEL: info
+#
+# Each backend process gets only the database credentials it uses. The schema-owner credential
+# (MIGRATION_DATABASE_URL) is given to the one-shot migrate job alone, never to the API or worker.
+x-app-db: &app-db postgres://hotel_app:hotel_app@postgres:5432/hotel?sslmode=disable
+x-platform-db: &platform-db postgres://hotel_platform:hotel_platform@postgres:5432/hotel?sslmode=disable
 
 services:
   postgres:
@@ -36,19 +35,28 @@ services:
     build: { context: ./backend, additional_contexts: { api: ./api } }
     image: hotel-backend:local
     command: ["migrate", "up"]
-    environment: *backend-env
+    environment:
+      MIGRATION_DATABASE_URL: postgres://hotel_migrator:hotel_migrator@postgres:5432/hotel?sslmode=disable
+      LOG_LEVEL: info
     depends_on: { postgres: { condition: service_healthy } }
 
   seed:
     image: hotel-backend:local
     command: ["seed"]
-    environment: *backend-env
+    environment:
+      DATABASE_URL: *app-db
+      PLATFORM_DATABASE_URL: *platform-db
+      LOG_LEVEL: info
     depends_on: { migrate: { condition: service_completed_successfully } }
 
   api:
     image: hotel-backend:local
     command: ["api"]
-    environment: *backend-env
+    environment:
+      DATABASE_URL: *app-db
+      PLATFORM_DATABASE_URL: *platform-db
+      REDIS_URL: redis://redis:6379/0
+      LOG_LEVEL: info
     ports: ["127.0.0.1:${API_HOST_PORT:-8080}:8080"]
     depends_on:
       migrate: { condition: service_completed_successfully }
@@ -61,7 +69,10 @@ services:
   worker:
     image: hotel-backend:local
     command: ["worker"]
-    environment: *backend-env
+    environment:
+      DATABASE_URL: *app-db
+      REDIS_URL: redis://redis:6379/0
+      LOG_LEVEL: info
     depends_on:
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
